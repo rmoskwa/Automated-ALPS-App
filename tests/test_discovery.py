@@ -16,6 +16,7 @@ from dti_alps.processing.discovery import (
     SubjectDiscovery,
     SubjectIdCollisionError,
     assign_subject_ids,
+    bids_reverse_pe_stem,
     check_unique_subject_ids,
     discover_with_subdir_fallback,
 )
@@ -33,6 +34,12 @@ def _make_dwi_set(folder: str, stem: str) -> None:
     _create_empty_file(os.path.join(folder, f"{stem}.nii.gz"))
     _create_empty_file(os.path.join(folder, f"{stem}.bvec"))
     _create_empty_file(os.path.join(folder, f"{stem}.bval"))
+
+
+def _write_bvals(folder: str, stem: str, bvals: str) -> None:
+    """Overwrite a file set's b-values, so discovery can read its weighting."""
+    with open(os.path.join(folder, f"{stem}.bval"), "w") as f:
+        f.write(bvals)
 
 
 class TestSubjectIdDerivation:
@@ -406,3 +413,127 @@ class TestBatchRunnerChecksIdsBeforeProcessing:
         # fires before BatchStart, not partway through a cohort.
         assert messages == []
         assert not (tmp_path / "out").exists()
+
+
+class TestReversePeDiscovery:
+    """
+    A reverse phase-encoding b=0 acquisition is a reference for the run beside
+    it, not a subject of its own -- even when, as in BIDS, it ships with its own
+    ``.bval``/``.bvec`` and so looks exactly like a run.
+    """
+
+    def _bids_pair(self, tmp_path) -> str:
+        folder = str(tmp_path / "sub-01" / "ses-01" / "dwi")
+        _make_dwi_set(folder, "sub-01_ses-01_dir-AP_dwi")
+        _write_bvals(folder, "sub-01_ses-01_dir-AP_dwi", "0 800 800 800\n")
+        _make_dwi_set(folder, "sub-01_ses-01_dir-PA_dwi")
+        _write_bvals(folder, "sub-01_ses-01_dir-PA_dwi", "0\n")
+        return folder
+
+    def test_b0_only_series_is_not_a_subject(self, tmp_path):
+        folder = self._bids_pair(tmp_path)
+
+        results = SubjectDiscovery(folder).discover_files()
+
+        assert [os.path.basename(r.dwi_path) for r in results] == [
+            "sub-01_ses-01_dir-AP_dwi.nii.gz"
+        ]
+
+    def test_bids_partner_becomes_the_reverse_pe_image(self, tmp_path):
+        folder = self._bids_pair(tmp_path)
+
+        results = SubjectDiscovery(folder).discover_files()
+
+        assert results[0].reverse_pe_path == os.path.join(folder, "sub-01_ses-01_dir-PA_dwi.nii.gz")
+
+    def test_setting_the_reference_aside_restores_the_folder_id(self, tmp_path):
+        # One run left in the folder, so the single-run naming rule applies.
+        folder = self._bids_pair(tmp_path)
+
+        results = SubjectDiscovery(folder, id_depth=3).discover_files()
+
+        assert results[0].subject_id == "sub-01_ses-01_dwi"
+
+    def test_low_b_volumes_still_count_as_b0_only(self, tmp_path):
+        # Scanners report nominal b=0 volumes as b=5 or so.
+        folder = str(tmp_path / "subj")
+        _make_dwi_set(folder, "sub-01_dir-AP_dwi")
+        _write_bvals(folder, "sub-01_dir-AP_dwi", "5 1000 1000\n")
+        _make_dwi_set(folder, "sub-01_dir-PA_dwi")
+        _write_bvals(folder, "sub-01_dir-PA_dwi", "5 5\n")
+
+        results = SubjectDiscovery(folder).discover_files()
+
+        assert len(results) == 1
+        assert results[0].reverse_pe_path.endswith("sub-01_dir-PA_dwi.nii.gz")
+
+    def test_two_full_series_stay_two_runs(self, tmp_path):
+        # Opposite-PE *full* acquisitions are both subjects; neither is handed
+        # to the other as a reference.
+        folder = str(tmp_path / "subj")
+        for direction in ("AP", "PA"):
+            _make_dwi_set(folder, f"sub-01_dir-{direction}_dwi")
+            _write_bvals(folder, f"sub-01_dir-{direction}_dwi", "0 1000 1000\n")
+
+        results = SubjectDiscovery(folder).discover_files()
+
+        assert len(results) == 2
+        assert all(r.reverse_pe_path is None for r in results)
+
+    def test_bids_partner_without_gradients_is_found(self, tmp_path):
+        folder = str(tmp_path / "subj")
+        _make_dwi_set(folder, "sub-01_dir-AP_dwi")
+        _create_empty_file(os.path.join(folder, "sub-01_dir-PA_dwi.nii.gz"))
+
+        results = SubjectDiscovery(folder).discover_files()
+
+        assert len(results) == 1
+        assert results[0].reverse_pe_path.endswith("sub-01_dir-PA_dwi.nii.gz")
+
+    def test_bids_partner_wins_over_a_pattern_match(self, tmp_path):
+        folder = self._bids_pair(tmp_path)
+        _create_empty_file(os.path.join(folder, "old_b0_pair.nii.gz"))
+
+        results = SubjectDiscovery(folder).discover_files()
+
+        assert results[0].reverse_pe_path.endswith("sub-01_ses-01_dir-PA_dwi.nii.gz")
+
+    @pytest.mark.parametrize(
+        "name",
+        ["b0_PA.nii.gz", "b0_AP.nii", "sub_b0_pair.nii.gz", "b0_all.nii.gz", "RPE_b0.nii.gz"],
+    )
+    def test_common_reverse_pe_names_are_found(self, tmp_path, name):
+        folder = str(tmp_path / "subj")
+        _make_dwi_set(folder, "dwi")
+        _create_empty_file(os.path.join(folder, name))
+
+        results = SubjectDiscovery(folder).discover_files()
+
+        assert results[0].reverse_pe_path == os.path.join(folder, name)
+
+    def test_unreadable_bvals_leave_the_series_a_run(self, tmp_path):
+        # Empty gradient files (every other fixture in this module) are not
+        # evidence of a b0-only series.
+        folder = str(tmp_path / "subj")
+        _make_dwi_set(folder, "dwi")
+
+        assert len(SubjectDiscovery(folder).discover_files()) == 1
+
+
+class TestBidsReversePeStem:
+    @pytest.mark.parametrize(
+        ("stem", "expected"),
+        [
+            ("sub-01_ses-01_dir-AP_dwi", "sub-01_ses-01_dir-PA_dwi"),
+            ("sub-01_dir-PA_run-2_dwi", "sub-01_dir-AP_run-2_dwi"),
+            ("sub-01_dir-LR_dwi", "sub-01_dir-RL_dwi"),
+            ("sub-01_dir-ap_dwi", "sub-01_dir-pa_dwi"),
+            ("dir-IS_dwi", "dir-SI_dwi"),
+        ],
+    )
+    def test_swaps_only_the_dir_entity(self, stem, expected):
+        assert bids_reverse_pe_stem(stem) == expected
+
+    @pytest.mark.parametrize("stem", ["sub-01_dwi", "sub-01_dir-98_dwi", "sub-01_subdir-AP_dwi"])
+    def test_none_when_there_is_nothing_to_reverse(self, stem):
+        assert bids_reverse_pe_stem(stem) is None

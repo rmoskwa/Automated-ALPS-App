@@ -120,8 +120,8 @@ def format_subject_table(subjects, output_dir: str, id_depth: int) -> list[str]:
         lines.append(f"    files:  {subject.get_files_summary()}")
         lines.append(f"    dwi:    {subject.dwi_path}")
         if subject.reverse_pe_path:
-            # A guess worth showing: _find_reverse_pe takes the first pattern
-            # match, and it is inert unless --rpe pair is set.
+            # A guess worth showing: outside a BIDS dir- pair, _find_reverse_pe
+            # takes the first pattern match. Inert unless --rpe-scheme pair is set.
             lines.append(f"    rpe:    {subject.reverse_pe_path}")
         if not subject.is_valid:
             lines.append(f"    MISSING: {', '.join(subject.get_missing_files())}")
