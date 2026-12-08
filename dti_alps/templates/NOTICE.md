@@ -14,16 +14,7 @@ and is built on diffusion data from the ICBM DTI workgroup.
 FSL releases the JHU atlases under the terms of the main FSL licence, at the
 request of their owners. A copy of that licence is in [`LICENCE.FSL`](LICENCE.FSL)
 in this directory, and it applies to these files and to anything derived from
-them. In short:
-
-- They may be used and passed on **for non-commercial purposes only**.
-- Anyone who passes them on must do so without financial return and must pass
-  on these same terms.
-- For commercial use, contact the atlas coordinator named on the
-  [FSL licence page](https://fsl.fmrib.ox.ac.uk/fsl/docs/license.html)
-  (JHU: susumu@mri.jhu.edu).
-
-The summary above is for convenience; `LICENCE.FSL` is the text that governs.
+them.
 
 ## Citing the atlas
 
