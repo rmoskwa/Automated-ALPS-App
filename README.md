@@ -357,6 +357,8 @@ Preflight found a required MRtrix3 or FSL command missing from your `PATH`. The 
 
 ## License
 
-Released under the [MIT License](LICENSE).
+The code is released under the [MIT License](LICENSE).
 
-The license covers this project's own code. MRtrix3 and FSL are separate programs that you install yourself, and each carries its own license.
+**The bundled ROI templates are an exception.** The images in `dti_alps/templates/` are derived from the JHU ICBM-DTI-81 White-Matter Labels atlas distributed with FSL. They are not under the MIT License: they stay under the FSL licence, which allows **non-commercial use only**. See [`dti_alps/templates/NOTICE.md`](dti_alps/templates/NOTICE.md) for the terms and the atlas citations.
+
+MRtrix3 and FSL are separate programs that you install yourself, and each carries its own license.
