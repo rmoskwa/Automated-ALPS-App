@@ -10,6 +10,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from glob import glob
 from pathlib import Path
 
@@ -417,8 +418,9 @@ class SubjectDiscovery:
         1. **BIDS partner** -- the file named like ``current_dwi`` but with the
            opposite ``dir-`` entity (``..._dir-AP_dwi`` -> ``..._dir-PA_dwi``).
            This names one specific file, so it wins over any pattern.
-        2. **Common patterns** -- ``*_PA.nii.gz``, ``*b0_pair*``, ``*RPE*`` and
-           the like, first match wins.
+        2. **Common patterns** -- a stem ending ``_PA``/``_AP``/``_RL``/``_LR``, or
+           containing ``b0_pair``, ``b0_all``, ``RPE``, ``rpe`` or ``reverse``.
+           First match wins.
 
         A file already listed as a run is never returned: two full series with
         opposite phase encoding are two runs, not a run and its reference.
@@ -430,20 +432,18 @@ class SubjectDiscovery:
         current_dwi : str or None
             The current subject's DWI file (to exclude)
         """
-        folder = self.folder_path
-
         partner_stem = bids_reverse_pe_stem(dwi_stem(current_dwi)) if current_dwi else None
         if partner_stem is not None:
             for candidate in self._find_files(self.DWI_EXTENSIONS):
                 if dwi_stem(candidate) == partner_stem and candidate not in all_dwi_files:
                     return candidate
 
-        # Look for common reverse PE patterns
+        # Common reverse PE naming, matched against the filename stem
         rpe_patterns = [
-            "*_PA.*",
-            "*_AP.*",
-            "*_RL.*",
-            "*_LR.*",
+            "*_PA",
+            "*_AP",
+            "*_RL",
+            "*_LR",
             "*b0_pair*",
             "*b0_all*",
             "*RPE*",
@@ -451,15 +451,15 @@ class SubjectDiscovery:
             "*reverse*",
         ]
 
+        candidates = [
+            f
+            for f in self._find_files(self.DWI_EXTENSIONS)
+            if f not in all_dwi_files and f != current_dwi
+        ]
         for pattern in rpe_patterns:
-            for ext in self.DWI_EXTENSIONS:
-                # Search with glob pattern
-                search_pattern = os.path.join(folder, pattern[:-1] + ext[1:])
-                matches = glob(search_pattern)
-                # Filter to only include files not already selected as main DWI
-                for match in matches:
-                    if match not in all_dwi_files and match != current_dwi:
-                        return match
+            for candidate in candidates:
+                if fnmatchcase(dwi_stem(candidate), pattern):
+                    return candidate
 
         return None
 

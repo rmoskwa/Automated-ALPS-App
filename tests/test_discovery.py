@@ -498,6 +498,19 @@ class TestReversePeDiscovery:
 
         assert results[0].reverse_pe_path.endswith("sub-01_ses-01_dir-PA_dwi.nii.gz")
 
+    @pytest.mark.parametrize(
+        "name",
+        ["b0_PA.nii.gz", "b0_AP.nii", "sub_b0_pair.nii.gz", "b0_all.nii.gz", "RPE_b0.nii.gz"],
+    )
+    def test_common_reverse_pe_names_are_found(self, tmp_path, name):
+        folder = str(tmp_path / "subj")
+        _make_dwi_set(folder, "dwi")
+        _create_empty_file(os.path.join(folder, name))
+
+        results = SubjectDiscovery(folder).discover_files()
+
+        assert results[0].reverse_pe_path == os.path.join(folder, name)
+
     def test_unreadable_bvals_leave_the_series_a_run(self, tmp_path):
         # Empty gradient files (every other fixture in this module) are not
         # evidence of a b0-only series.
