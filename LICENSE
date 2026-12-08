@@ -19,3 +19,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+Files not covered by the MIT License above
+
+The ROI template images in dti_alps/templates/ (*.nii.gz) are derived from the
+JHU ICBM-DTI-81 White-Matter Labels atlas distributed with FSL. They are not
+licensed under the MIT License. They are provided under the terms of the FSL
+licence, for non-commercial use only. See dti_alps/templates/NOTICE.md and
+dti_alps/templates/LICENCE.FSL.

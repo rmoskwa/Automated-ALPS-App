@@ -4,7 +4,9 @@ version = "0.2.1"
 description = "Automatic DTI-ALPS ROI detection and analysis"
 readme = "README.md"
 requires-python = ">=3.10"
-license = {text = "MIT"}
+# The code is MIT. The bundled ROI templates are derived from the JHU atlas and
+# stay under the FSL non-commercial licence (see dti_alps/templates/NOTICE.md).
+license = {text = "MIT (code); FSL non-commercial licence (bundled JHU-derived ROI templates)"}
 authors = [
     {name = "DTI-ALPS Team"}
 ]
@@ -12,6 +14,7 @@ keywords = ["dti", "alps", "neuroimaging", "mri", "diffusion"]
 classifiers = [
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
+    "License :: Free for non-commercial use",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -62,7 +65,7 @@ include = ["dti_alps*"]
 # Ship the JHU ROI template masks as package data so they are present after a
 # pip/pipx install. The test_shapes/ scratch dir is intentionally not matched.
 [tool.setuptools.package-data]
-dti_alps = ["templates/*.nii.gz"]
+dti_alps = ["templates/*.nii.gz", "templates/NOTICE.md", "templates/LICENCE.FSL"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

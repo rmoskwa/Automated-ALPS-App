@@ -12,7 +12,13 @@ import glob
 
 # Ship the JHU ROI templates (package data at dti_alps/templates/*.nii.gz),
 # mirroring the package layout so _templates_dir() finds them under _MEIPASS.
-datas = [(path, "dti_alps/templates") for path in glob.glob("dti_alps/templates/*.nii.gz")]
+# NOTICE.md and LICENCE.FSL travel with them: the templates are under the FSL
+# non-commercial licence, not this project's MIT license.
+datas = [
+    (path, "dti_alps/templates")
+    for pattern in ("*.nii.gz", "NOTICE.md", "LICENCE.FSL")
+    for path in glob.glob(f"dti_alps/templates/{pattern}")
+]
 
 a = Analysis(
     ["packaging/dti_alps_entry.py"],
