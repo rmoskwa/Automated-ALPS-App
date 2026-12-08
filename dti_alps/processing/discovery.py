@@ -8,6 +8,7 @@ extract acquisition parameters from BIDS-format JSON sidecars.
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from glob import glob
 from pathlib import Path
@@ -15,6 +16,13 @@ from pathlib import Path
 # The default subject-id depth: one path component, which is the folder basename.
 # Reproduces the historical naming byte for byte (see :func:`subject_id_from_path`).
 DEFAULT_ID_DEPTH = 1
+
+# b-values below this count as b=0 when deciding whether a series holds any
+# diffusion weighting at all. Matches ``b0_extraction.parse_bvals``.
+B0_ONLY_THRESHOLD = 50.0
+
+# The BIDS ``dir-<label>`` entity values this module can reverse.
+_OPPOSITE_PE_LABEL = {"AP": "PA", "PA": "AP", "LR": "RL", "RL": "LR", "SI": "IS", "IS": "SI"}
 
 
 class SubjectIdCollisionError(Exception):
@@ -74,6 +82,52 @@ def dwi_stem(filepath: str) -> str:
         if idx >= 0:
             return base[:idx]
     return base
+
+
+def is_b0_only(bval_path: str) -> bool:
+    """
+    Whether a b-value file describes a series with no diffusion weighting.
+
+    Such a series cannot be a subject -- there is no tensor to fit -- so
+    discovery sets it aside as a reverse phase-encoding reference instead of
+    listing it as a run. This is how a BIDS ``dir-PA`` b=0 acquisition, which
+    ships with its own ``.bval``/``.bvec``, is told apart from the DWI run it
+    belongs to.
+
+    An unreadable, empty, or non-numeric file is *not* b0-only: discovery then
+    behaves as it always has and the problem surfaces where the file is used.
+    """
+    try:
+        with open(bval_path) as f:
+            bvals = [float(x) for x in f.read().split()]
+    except (OSError, ValueError):
+        return False
+    return bool(bvals) and all(bval < B0_ONLY_THRESHOLD for bval in bvals)
+
+
+def bids_reverse_pe_stem(stem: str) -> str | None:
+    """
+    The filename stem of the opposite-phase-encoding partner of a BIDS file.
+
+    Swaps the ``dir-<label>`` entity for its reverse and leaves every other
+    entity alone, preserving the label's case. ``None`` when the stem has no
+    ``dir-`` entity or its label is not one of AP/PA, LR/RL, SI/IS.
+
+    >>> bids_reverse_pe_stem("sub-01_ses-01_dir-AP_dwi")
+    'sub-01_ses-01_dir-PA_dwi'
+    >>> bids_reverse_pe_stem("sub-01_dwi") is None
+    True
+    """
+    match = re.search(r"(?:^|_)dir-([A-Za-z]+)(?=_|$)", stem)
+    if match is None:
+        return None
+    label = match.group(1)
+    opposite = _OPPOSITE_PE_LABEL.get(label.upper())
+    if opposite is None:
+        return None
+    if label.islower():
+        opposite = opposite.lower()
+    return stem[: match.start(1)] + opposite + stem[match.end(1) :]
 
 
 def assign_subject_ids(subjects: list["SubjectFiles"], id_depth: int = DEFAULT_ID_DEPTH) -> None:
@@ -235,7 +289,9 @@ class SubjectDiscovery:
 
     This class handles automatic file discovery using common naming patterns
     for neuroimaging data (BIDS and non-BIDS formats). Each DWI file with
-    matching bvec/bval files is returned as a separate SubjectFiles entry.
+    matching bvec/bval files is returned as a separate SubjectFiles entry,
+    except a b=0-only series, which is a reverse phase-encoding reference
+    rather than a subject (see :func:`is_b0_only`).
     """
 
     # Supported file extensions
@@ -264,7 +320,10 @@ class SubjectDiscovery:
         """
         Auto-discover all DWI runs in the folder.
 
-        Each DWI file with matching bvec/bval files becomes a separate entry.
+        Each DWI file with matching bvec/bval files becomes a separate entry,
+        unless its b-values show no diffusion weighting: a b=0-only series is
+        left out of the runs and stays available as a reverse phase-encoding
+        image for the runs beside it.
 
         Naming is delegated to :func:`assign_subject_ids`, which owns the rule
         for both discovery and later re-naming. Ids are built from ``id_depth``
@@ -319,8 +378,9 @@ class SubjectDiscovery:
             bval_match = bval_by_stem.get(stem)
             json_match = json_by_stem.get(stem)
 
-            # Only include if we have matching bvec and bval
-            if bvec_match and bval_match:
+            # Only include if we have matching bvec and bval, and the series
+            # carries diffusion weighting (a b0-only series is not a subject)
+            if bvec_match and bval_match and not is_b0_only(bval_match):
                 subject = SubjectFiles(
                     folder_path=self.folder_path,
                     subject_id=stem,
@@ -350,9 +410,18 @@ class SubjectDiscovery:
 
     def _find_reverse_pe(self, all_dwi_files: list[str], current_dwi: str | None) -> str | None:
         """
-        Look for reverse phase encoding images.
+        Look for the reverse phase encoding image belonging to ``current_dwi``.
 
-        Common patterns: *_AP.nii.gz/*_PA.nii.gz, *b0*.nii.gz, *RPE*.nii.gz
+        Two rules, most specific first:
+
+        1. **BIDS partner** -- the file named like ``current_dwi`` but with the
+           opposite ``dir-`` entity (``..._dir-AP_dwi`` -> ``..._dir-PA_dwi``).
+           This names one specific file, so it wins over any pattern.
+        2. **Common patterns** -- ``*_PA.nii.gz``, ``*b0_pair*``, ``*RPE*`` and
+           the like, first match wins.
+
+        A file already listed as a run is never returned: two full series with
+        opposite phase encoding are two runs, not a run and its reference.
 
         Parameters
         ----------
@@ -362,6 +431,12 @@ class SubjectDiscovery:
             The current subject's DWI file (to exclude)
         """
         folder = self.folder_path
+
+        partner_stem = bids_reverse_pe_stem(dwi_stem(current_dwi)) if current_dwi else None
+        if partner_stem is not None:
+            for candidate in self._find_files(self.DWI_EXTENSIONS):
+                if dwi_stem(candidate) == partner_stem and candidate not in all_dwi_files:
+                    return candidate
 
         # Look for common reverse PE patterns
         rpe_patterns = [
