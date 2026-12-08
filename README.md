@@ -311,4 +311,4 @@ Preflight found a required MRtrix3 or FSL command missing from your `PATH`. The 
 
 Released under the [MIT License](LICENSE).
 
-The license covers this project's own code. MRtrix3 and FSL are separate programs that you install yourself, and each carries its own license; FSL in particular is free for non-commercial use only.
+The license covers this project's own code. MRtrix3 and FSL are separate programs that you install yourself, and each carries its own license.
