@@ -777,9 +777,11 @@ class DTIALPSApplication(QMainWindow):
         self._update_run_button_state()
 
     def _on_rpe_combo_change(self):
-        """Update the RPE description label."""
+        """Update the RPE description label and the Run-button readiness."""
         scheme = self.rpe_combo.currentText()
         self.rpe_desc_label.setText(config.RPE_SCHEMES.get(scheme, ""))
+        # Readiness depends on the scheme: 'pair' needs a reverse-PE image.
+        self._update_run_button_state()
 
     def _on_synb0_toggle(self):
         """Handle the synB0-DISCO checkbox: rebuild stage buttons, maybe warn."""
