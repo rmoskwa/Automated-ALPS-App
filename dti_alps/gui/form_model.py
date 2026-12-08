@@ -31,7 +31,7 @@ from ..processing.constants import (
     FA_THRESHOLD,
     AdaptiveSearchConfig,
 )
-from ..processing.discovery import SubjectFiles
+from ..processing.discovery import SubjectFiles, subjects_missing_reverse_pe
 from ..processing.state import BatchConfig, BatchState, OutputConfig
 from ..processing.validators import is_readout_valid, resolve_readout_time
 from .config import ROI_SHAPES
@@ -72,6 +72,7 @@ class Readiness:
     readout_valid: bool
     synb0_dir_valid: bool
     tools_available: bool = True
+    reverse_pe_available: bool = True
 
 
 # Semantic navigation targets for a blocker row — the on-disk page ids the Qt
@@ -294,6 +295,10 @@ def compute_readiness(
     ``validate_runnable`` (which is first-failure-wins and cannot yield the
     per-condition flags); the two agree by construction.
 
+    A seventh, ``reverse_pe_available``, holds unless the ``pair`` RPE scheme is
+    selected on the standard route and a subject has no reverse-PE image (the
+    engine's :func:`subjects_missing_reverse_pe`, so GUI and CLI cannot disagree).
+
     ``missing_tools`` is the sixth condition and the only one that is not a form
     value: the external commands the engine's ``preflight`` could not find. It is
     passed *in* rather than looked up here — this module stays pure, so the PATH
@@ -306,6 +311,9 @@ def compute_readiness(
     readout_valid = is_readout_valid(form_state.readout_auto, form_state.readout_raw)
     synb0_dir_valid = bool(form_state.synb0_output_dir_raw) if form_state.use_synb0 else True
     tools_available = not missing_tools
+    reverse_pe_available = not subjects_missing_reverse_pe(
+        subjects, form_state.rpe_scheme, form_state.use_synb0
+    )
 
     can_run = (
         has_subjects
@@ -314,6 +322,7 @@ def compute_readiness(
         and readout_valid
         and synb0_dir_valid
         and tools_available
+        and reverse_pe_available
     )
 
     return Readiness(
@@ -324,6 +333,7 @@ def compute_readiness(
         readout_valid=readout_valid,
         synb0_dir_valid=synb0_dir_valid,
         tools_available=tools_available,
+        reverse_pe_available=reverse_pe_available,
     )
 
 
@@ -365,6 +375,13 @@ def compute_blockers(
 
     if not is_readout_valid(form_state.readout_auto, form_state.readout_raw):
         blockers.append(Blocker("Readout time is invalid", NAV_DATA_INPUT))
+
+    no_rpe = len(subjects_missing_reverse_pe(subjects, form_state.rpe_scheme, form_state.use_synb0))
+    if no_rpe:
+        phrase = "subject has" if no_rpe == 1 else "subjects have"
+        blockers.append(
+            Blocker(f"{no_rpe} {phrase} no reverse PE image (RPE scheme 'pair')", NAV_DATA_INPUT)
+        )
 
     if form_state.use_synb0 and not form_state.synb0_output_dir_raw:
         blockers.append(Blocker("synB0 output folder not set", NAV_SYNB0))

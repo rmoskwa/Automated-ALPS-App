@@ -255,6 +255,28 @@ class TestComputeReadiness:
             synb0_dir_valid=True,
         )
 
+    def test_pair_scheme_without_reverse_pe_blocks(self):
+        form = FormState(output_dir="/out", readout_auto=True, rpe_scheme="pair")
+        r = compute_readiness(form, [_valid_subject()])
+        assert r.can_run is False
+        assert r.reverse_pe_available is False
+
+    def test_pair_scheme_with_reverse_pe_runs(self):
+        form = FormState(output_dir="/out", readout_auto=True, rpe_scheme="pair")
+        subject = _valid_subject()
+        subject.reverse_pe_path = "b0_PA.nii.gz"
+        assert compute_readiness(form, [subject]).can_run is True
+
+    def test_synb0_route_does_not_need_a_reverse_pe_image(self):
+        form = FormState(
+            output_dir="/out",
+            readout_auto=True,
+            rpe_scheme="pair",
+            use_synb0=True,
+            synb0_output_dir_raw="/synb0",
+        )
+        assert compute_readiness(form, [_valid_subject()]).can_run is True
+
     def test_no_subjects_blocks(self):
         r = compute_readiness(self._ready_form(), [])
         assert r.can_run is False
@@ -391,6 +413,26 @@ class TestComputeBlockers:
                 NAV_NONE,
             )
         ]
+
+    def test_pair_scheme_without_reverse_pe_names_the_count(self):
+        form = FormState(output_dir="/out", readout_auto=True, rpe_scheme="pair")
+        with_rpe = _valid_subject("sub-03")
+        with_rpe.reverse_pe_path = "b0_PA.nii.gz"
+        subjects = [_valid_subject("sub-01"), _valid_subject("sub-02"), with_rpe]
+        assert compute_blockers(form, subjects) == [
+            Blocker("2 subjects have no reverse PE image (RPE scheme 'pair')", NAV_DATA_INPUT)
+        ]
+
+    def test_single_subject_without_reverse_pe_singular(self):
+        form = FormState(output_dir="/out", readout_auto=True, rpe_scheme="pair")
+        assert compute_blockers(form, [_valid_subject()]) == [
+            Blocker("1 subject has no reverse PE image (RPE scheme 'pair')", NAV_DATA_INPUT)
+        ]
+
+    def test_blocker_empty_iff_readiness_can_run_for_reverse_pe(self):
+        form = FormState(output_dir="/out", readout_auto=True, rpe_scheme="pair")
+        subjects = [_valid_subject()]
+        assert (compute_blockers(form, subjects) == []) is compute_readiness(form, subjects).can_run
 
     def test_blocker_empty_iff_readiness_can_run(self):
         """The strip empties exactly when the Run button would enable."""
