@@ -23,14 +23,15 @@ from tests.fakes import FakeToolRunner
 
 def _make_state(tmp_path, **overrides) -> PipelineState:
     """Build a minimal, on-disk-free PipelineState with output paths resolved."""
-    state = PipelineState(
-        dwi_path="/in/dwi.nii.gz",
-        bvecs_path="/in/dwi.bvec",
-        bvals_path="/in/dwi.bval",
-        output_dir=str(tmp_path),
-        output_prefix="sub",
+    fields = {
+        "dwi_path": "/in/dwi.nii.gz",
+        "bvecs_path": "/in/dwi.bvec",
+        "bvals_path": "/in/dwi.bval",
+        "output_dir": str(tmp_path),
+        "output_prefix": "sub",
         **overrides,
-    )
+    }
+    state = PipelineState(**fields)
     state.setup_output_paths()
     return state
 
@@ -90,6 +91,71 @@ def test_preprocessing_argv_has_pe_dir_and_rpe_pair(tmp_path):
     assert "-rpe_pair" in call
     assert "-se_epi" in call
     assert "/in/reverse_pe.nii.gz" in call
+
+
+def _write_nifti(path, shape) -> str:
+    import nibabel as nib
+    import numpy as np
+
+    nib.save(nib.Nifti1Image(np.ones(shape, dtype=np.float32), np.eye(4)), str(path))
+    return str(path)
+
+
+def test_single_reverse_pe_volume_is_paired_before_dwifslpreproc(tmp_path):
+    # A lone reversed b=0 (the BIDS dir-PA case) is not what -rpe_pair accepts:
+    # the pipeline must hand topup a two-volume pair it built itself.
+    bvals = tmp_path / "dwi.bval"
+    bvals.write_text("0 1000 1000\n")
+    state = _make_state(
+        tmp_path,
+        dwi_path=_write_nifti(tmp_path / "dwi.nii.gz", (4, 4, 3, 3)),
+        bvals_path=str(bvals),
+        rpe_scheme="pair",
+        reverse_pe_path=_write_nifti(tmp_path / "pa.nii.gz", (4, 4, 3)),
+        run_denoising=False,
+        run_degibbs=False,
+    )
+    fake = FakeToolRunner()
+
+    assert _runner(state, fake).run_preprocessing() is True
+
+    import nibabel as nib
+
+    call = _find_call(fake, "dwifslpreproc")
+    se_epi = call[call.index("-se_epi") + 1]
+    assert se_epi == state.get_output_path("b0_pair.nii.gz")
+    assert nib.load(se_epi).shape == (4, 4, 3, 2)
+
+
+def test_supplied_pair_is_passed_through_unchanged(tmp_path):
+    pair = _write_nifti(tmp_path / "b0_pair_in.nii.gz", (4, 4, 3, 2))
+    state = _make_state(tmp_path, rpe_scheme="pair", reverse_pe_path=pair)
+    fake = FakeToolRunner()
+
+    assert _runner(state, fake).run_preprocessing() is True
+
+    call = _find_call(fake, "dwifslpreproc")
+    assert call[call.index("-se_epi") + 1] == pair
+
+
+def test_unpairable_reverse_pe_fails_the_stage_without_running_the_tool(tmp_path):
+    bvals = tmp_path / "dwi.bval"
+    bvals.write_text("0 1000 1000\n")
+    state = _make_state(
+        tmp_path,
+        dwi_path=_write_nifti(tmp_path / "dwi.nii.gz", (4, 4, 3, 3)),
+        bvals_path=str(bvals),
+        rpe_scheme="pair",
+        reverse_pe_path=_write_nifti(tmp_path / "pa.nii.gz", (8, 8, 3)),
+        run_denoising=False,
+        run_degibbs=False,
+    )
+    fake = FakeToolRunner()
+    runner = _runner(state, fake)
+
+    assert runner.run_preprocessing() is False
+    assert not [c for c in fake.calls if c and c[0] == "dwifslpreproc"]
+    assert any("voxel grid" in line for line in runner.logs)
 
 
 def test_phase_encode_direction_changes_argv(tmp_path):
