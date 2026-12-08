@@ -131,7 +131,16 @@ def build_dwi2mask_cmd(
     return cmd
 
 
-def build_dwifslpreproc_cmd(state: "PipelineState") -> list[str]:
+def preprocessing_input_dwi(state: "PipelineState") -> str:
+    """The DWI that preprocessing consumes: degibbs output, else denoised, else raw."""
+    if state.degibbs_dwi_path and state.run_degibbs:
+        return state.degibbs_dwi_path
+    if state.denoised_dwi_path and state.run_denoising:
+        return state.denoised_dwi_path
+    return state.dwi_path
+
+
+def build_dwifslpreproc_cmd(state: "PipelineState", se_epi_path: str | None = None) -> list[str]:
     """
     Build dwifslpreproc command for DWI preprocessing.
 
@@ -139,6 +148,9 @@ def build_dwifslpreproc_cmd(state: "PipelineState") -> list[str]:
     ----------
     state : PipelineState
         Pipeline configuration
+    se_epi_path : str, optional
+        The SE-EPI series to hand to topup under the ``pair`` scheme, when it is
+        not ``state.reverse_pe_path`` itself (a b=0 pair built from it).
 
     Returns
     -------
@@ -147,15 +159,7 @@ def build_dwifslpreproc_cmd(state: "PipelineState") -> list[str]:
     """
     cmd = ["dwifslpreproc"]
 
-    # Input: use degibbs output if available, then denoised, otherwise raw DWI
-    if state.degibbs_dwi_path and state.run_degibbs:
-        input_dwi = state.degibbs_dwi_path
-    elif state.denoised_dwi_path and state.run_denoising:
-        input_dwi = state.denoised_dwi_path
-    else:
-        input_dwi = state.dwi_path
-
-    cmd.append(input_dwi)
+    cmd.append(preprocessing_input_dwi(state))
     cmd.append(state.preprocessed_dwi_path)
 
     # Gradient table (FSL format)
@@ -177,8 +181,9 @@ def build_dwifslpreproc_cmd(state: "PipelineState") -> list[str]:
         cmd.append("-rpe_none")
     elif state.rpe_scheme == "pair":
         cmd.append("-rpe_pair")
-        if state.reverse_pe_path:
-            cmd.extend(["-se_epi", state.reverse_pe_path])
+        se_epi = se_epi_path or state.reverse_pe_path
+        if se_epi:
+            cmd.extend(["-se_epi", se_epi])
             cmd.append("-align_seepi")
     elif state.rpe_scheme == "all":
         cmd.append("-rpe_all")

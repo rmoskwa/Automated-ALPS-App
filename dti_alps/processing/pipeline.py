@@ -185,7 +185,14 @@ class PipelineRunner:
         self._update_stage("preproc", "running")
         self._log("Starting preprocessing with dwifslpreproc...")
 
-        cmd = commands.build_dwifslpreproc_cmd(self.state)
+        try:
+            se_epi_path = self._prepare_se_epi()
+        except (OSError, ValueError) as e:
+            self._log(f"ERROR: could not build the b=0 pair for topup: {e}")
+            self._update_stage("preproc", "failed")
+            return False
+
+        cmd = commands.build_dwifslpreproc_cmd(self.state, se_epi_path)
         success = self._run_command(cmd, "dwifslpreproc")
 
         if success:
@@ -195,6 +202,43 @@ class PipelineRunner:
             self._update_stage("preproc", "failed")
 
         return success
+
+    def _prepare_se_epi(self) -> str | None:
+        """
+        The SE-EPI series for topup under the ``pair`` scheme, built if need be.
+
+        ``dwifslpreproc -rpe_pair`` needs both phase-encoding directions in one
+        series. When the reverse-PE image is a single volume it is only the
+        reversed half, so it is paired here with the DWI's first b=0 volume.
+        A series of two or more volumes is taken to be a complete pair and is
+        used as supplied.
+
+        Returns
+        -------
+        str or None
+            Path of the pair that was built, or ``None`` to use
+            ``state.reverse_pe_path`` unchanged.
+        """
+        from . import b0_pair
+
+        reverse_pe = self.state.reverse_pe_path
+        if self.state.rpe_scheme != "pair" or not reverse_pe:
+            return None
+        if not b0_pair.is_single_volume(reverse_pe):
+            return None
+
+        pair_path = self.state.get_output_path("b0_pair.nii.gz")
+        self._log(
+            "  Reverse PE image is a single volume; pairing it with the first "
+            f"b=0 volume of the DWI: {pair_path}"
+        )
+        b0_pair.build_b0_pair(
+            commands.preprocessing_input_dwi(self.state),
+            self.state.bvals_path,
+            reverse_pe,
+            pair_path,
+        )
+        return pair_path
 
     def run_eddy_with_synb0(self) -> bool:
         """
