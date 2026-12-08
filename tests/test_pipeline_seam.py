@@ -282,3 +282,52 @@ def test_run_registration_forwards_runner_to_backend(tmp_path, monkeypatch):
     pipeline.run_registration()
 
     assert captured["runner"] is fake
+
+
+# --- dwifslpreproc scratch directory -------------------------------------------
+
+
+def test_dwifslpreproc_scratch_goes_to_the_subject_output_dir(tmp_path):
+    # Left to itself dwifslpreproc makes its scratch directory in the cwd, i.e.
+    # wherever the app was launched from.
+    state = _make_state(tmp_path, rpe_scheme="none")
+    fake = FakeToolRunner()
+
+    assert _runner(state, fake).run_preprocessing() is True
+
+    call = _find_call(fake, "dwifslpreproc")
+    assert call[call.index("-scratch") + 1] == state.output_dir
+
+
+def test_explicit_scratch_option_is_not_overridden(tmp_path):
+    state = _make_state(
+        tmp_path, rpe_scheme="none", dwifslpreproc_options={"-scratch": "/fast/scratch"}
+    )
+    fake = FakeToolRunner()
+
+    assert _runner(state, fake).run_preprocessing() is True
+
+    call = _find_call(fake, "dwifslpreproc")
+    assert call.count("-scratch") == 1
+    assert call[call.index("-scratch") + 1] == "/fast/scratch"
+
+
+def _failing_preprocessing(tmp_path, **state_overrides):
+    """Run a failing dwifslpreproc that leaves a scratch directory behind."""
+    state = _make_state(tmp_path, rpe_scheme="none", **state_overrides)
+    leftover = tmp_path / "dwifslpreproc-tmp-AB12CD"
+    leftover.mkdir()
+    (leftover / "eddy_in.nii").write_bytes(b"big")
+    fake = FakeToolRunner().on(lambda cmd: cmd[0] == "dwifslpreproc", returncode=1)
+
+    assert _runner(state, fake).run_preprocessing() is False
+    return leftover
+
+
+def test_failed_preprocessing_removes_its_scratch_directory(tmp_path):
+    assert not _failing_preprocessing(tmp_path).exists()
+
+
+def test_nocleanup_keeps_the_scratch_directory_after_a_failure(tmp_path):
+    leftover = _failing_preprocessing(tmp_path, dwifslpreproc_options={"-nocleanup": True})
+    assert leftover.exists()
