@@ -198,6 +198,13 @@ def build_dwifslpreproc_cmd(state: "PipelineState") -> list[str]:
     # Append options from dict (new GUI options)
     _append_options_from_dict(cmd, state.dwifslpreproc_options)
 
+    # dwifslpreproc makes its scratch directory in the current working directory
+    # unless told otherwise, which is wherever the app happened to be launched
+    # from. Keep it with the subject's outputs instead; an explicit -scratch
+    # option wins.
+    if "-scratch" not in cmd:
+        cmd.extend(["-scratch", state.output_dir])
+
     return cmd
 
 

@@ -173,6 +173,32 @@ class PipelineRunner:
 
         return success
 
+    def _remove_leftover_scratch(self) -> None:
+        """
+        Delete the scratch directory a failed or cancelled dwifslpreproc leaves.
+
+        dwifslpreproc removes its scratch directory on success but keeps it on
+        failure for debugging. It holds several uncompressed copies of the DWI
+        series, and every retry would add another, so it is removed here; the
+        tool's own error output is already in the run log.
+
+        Left alone when the user asked for it to be kept (``-nocleanup``) or
+        chose the location themselves (``-scratch``): only directories this
+        pipeline placed in the subject's output folder are touched.
+        """
+        import glob
+        import shutil
+
+        options = self.state.dwifslpreproc_options or {}
+        if options.get("-nocleanup") or options.get("-scratch"):
+            return
+
+        pattern = os.path.join(glob.escape(self.state.output_dir), "dwifslpreproc-tmp-*")
+        for leftover in glob.glob(pattern):
+            if os.path.isdir(leftover):
+                shutil.rmtree(leftover, ignore_errors=True)
+                self._log(f"  Removed dwifslpreproc scratch directory: {leftover}")
+
     def run_preprocessing(self) -> bool:
         """
         Run dwifslpreproc for DWI preprocessing.
@@ -192,6 +218,7 @@ class PipelineRunner:
             self._log("Preprocessing completed successfully")
             self._update_stage("preproc", "complete")
         else:
+            self._remove_leftover_scratch()
             self._update_stage("preproc", "failed")
 
         return success
