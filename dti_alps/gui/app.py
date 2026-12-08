@@ -639,12 +639,15 @@ class DTIALPSApplication(QMainWindow):
         folders_layout.addWidget(instructions)
 
         self.subjects_tree = QTreeWidget()
-        self.subjects_tree.setColumnCount(3)
-        self.subjects_tree.setHeaderLabels(["Subject ID", "Folder Path", "Files Found"])
+        self.subjects_tree.setColumnCount(4)
+        self.subjects_tree.setHeaderLabels(
+            ["Subject ID", "Folder Path", "Files Found", "Reverse PE Image"]
+        )
         self.subjects_tree.setRootIsDecorated(False)
         self.subjects_tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.subjects_tree.setColumnWidth(0, 150)
         self.subjects_tree.setColumnWidth(1, 400)
+        self.subjects_tree.setColumnWidth(2, 220)
         folders_layout.addWidget(self.subjects_tree, stretch=1)
 
         btn_row = QHBoxLayout()
@@ -657,6 +660,16 @@ class DTIALPSApplication(QMainWindow):
         btn_row.addWidget(add_btn)
         btn_row.addWidget(remove_btn)
         btn_row.addWidget(clear_btn)
+        # Discovery only guesses the reverse-PE image from file names; this is
+        # the GUI twin of the CLI's --rpe, for when the guess is wrong or absent.
+        rpe_btn = QPushButton("Set Reverse PE Image...")
+        rpe_btn.setToolTip(
+            "Choose the reverse phase-encoding b=0 image for the selected subject(s).\n"
+            "It is used when the RPE scheme is 'pair'; the Reverse PE Image column\n"
+            "shows what each subject currently has."
+        )
+        rpe_btn.clicked.connect(self._set_reverse_pe_for_selected)
+        btn_row.addWidget(rpe_btn)
         btn_row.addStretch()
 
         # The GUI twin of the CLI's --id-depth. It sits with the subject list
@@ -841,12 +854,12 @@ class DTIALPSApplication(QMainWindow):
             new_runs = new_unique_runs(self.subject_files_list, discovered_runs)
 
             for subject_files in new_runs:
-                files_found = subject_files.get_files_summary()
                 QTreeWidgetItem(
                     self.subjects_tree,
-                    [subject_files.subject_id, subject_files.folder_path, files_found],
+                    [subject_files.subject_id, subject_files.folder_path, "", ""],
                 )
                 self.subject_files_list.append(subject_files)
+                self._refresh_subject_files_columns(len(self.subject_files_list) - 1)
 
             added = len(new_runs)
             if added > 0:
@@ -873,6 +886,50 @@ class DTIALPSApplication(QMainWindow):
                 f"Could not process folder:\n{folder_path}\n\nError: {e}",
             )
             return 0
+
+    def _refresh_subject_files_columns(self, row: int) -> None:
+        """Show a subject's discovered files and reverse-PE image in its tree row."""
+        item = self.subjects_tree.topLevelItem(row)
+        if item is None or not 0 <= row < len(self.subject_files_list):
+            return
+        subject = self.subject_files_list[row]
+        reverse_pe = subject.reverse_pe_path or ""
+        item.setText(2, subject.get_files_summary())
+        item.setText(3, os.path.basename(reverse_pe))
+        item.setToolTip(3, reverse_pe)
+
+    def _set_reverse_pe_for_selected(self):
+        """Let the user choose the reverse-PE image of the selected subject(s)."""
+        rows = sorted(
+            self.subjects_tree.indexOfTopLevelItem(item)
+            for item in self.subjects_tree.selectedItems()
+        )
+        # With a single subject listed there is nothing to disambiguate.
+        if not rows and len(self.subject_files_list) == 1:
+            rows = [0]
+        if not rows:
+            QMessageBox.information(
+                self,
+                "Set Reverse PE Image",
+                "Select one or more subjects in the list first.",
+            )
+            return
+
+        first = self.subject_files_list[rows[0]]
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Reverse Phase-Encoding Image",
+            first.folder_path,
+            "NIfTI images (*.nii *.nii.gz);;All files (*)",
+        )
+        if not path:
+            return
+
+        for row in rows:
+            self.subject_files_list[row].reverse_pe_path = path
+            self._refresh_subject_files_columns(row)
+        self._log(f"Reverse PE image set for {len(rows)} subject(s): {path}")
+        self._update_run_button_state()
 
     def _remove_selected_subjects(self):
         """Remove selected subjects from the list and the tree."""
