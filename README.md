@@ -2,7 +2,7 @@
 
 Automated DTI-ALPS (Diffusion Tensor Imaging Along the Perivascular Space) analysis tool. Uses template-based registration to place ROIs in projection and association fiber regions, then calculates the DTI-ALPS index from diffusion tensor imaging data.
 
-**In:** a folder of DWI subjects: NIfTI + `.bvec` / `.bval`, optionally a reverse phase-encode image for distortion correction.
+**In:** a folder of DWI subjects: single-shell NIfTI + `.bvec` / `.bval`, optionally a reverse phase-encode image for distortion correction. See [Input data](#input-data).
 
 **Out:** an `alps_results.csv` with one row per subject (left, right, and combined ALPS index), the ROI masks each number came from, and a timestamped run log.
 
@@ -167,6 +167,54 @@ are missing.
 | `applytopup` | Preprocessing | Apply topup distortion correction |
 
 </details>
+
+## Input data
+
+Each subject is a folder holding:
+
+| File | Required | Notes |
+|------|----------|-------|
+| DWI image, `.nii` or `.nii.gz` | yes | 4D, with at least one b=0 volume |
+| `.bvec` and `.bval` | yes | FSL format, same filename stem as the DWI image |
+| `.json` sidecar | no | BIDS fields; supplies the phase-encoding direction and readout time |
+| Reverse phase-encode b=0 image | no | Enables susceptibility distortion correction (see below) |
+
+**Single-shell data only.** The pipeline fits one diffusion tensor and expects
+b=0 volumes plus a single diffusion-weighted shell, typically around
+b=1000 s/mm². Multi-shell acquisitions are not supported yet.
+
+**Phase encoding.** The phase-encoding direction and total readout time are read
+from the JSON sidecar (`PhaseEncodingDirection`, `TotalReadoutTime`). Without a
+sidecar, set them yourself: `--pe-dir` and `--readout` on the command line, or
+the matching fields on the GUI's Data Input page.
+
+**Reverse phase-encode image.** The RPE scheme says what you acquired:
+
+| RPE scheme | Use when |
+|------------|----------|
+| `none` (default) | There is no reverse phase-encode data. Eddy-current and motion correction only. |
+| `pair` | A b=0 image was acquired with the opposite phase encoding. |
+| `all` | The whole DWI series was acquired in both directions. |
+| `header` | The phase-encoding information should be taken from the image headers. |
+
+For `pair`, the reverse phase-encode image is found in the subject's folder by
+name. Either of these layouts works:
+
+```
+sub-01/ses-01/dwi/                      # BIDS: the dir- entity is reversed
+├── sub-01_ses-01_dir-AP_dwi.nii.gz     # the DWI series (+ .bvec .bval .json)
+└── sub-01_ses-01_dir-PA_dwi.nii.gz     # one reversed b=0 volume
+
+subject_01/                             # non-BIDS: a recognised name
+├── dwi.nii.gz                          # the DWI series (+ .bvec .bval)
+└── b0_PA.nii.gz                        # also *_AP, *b0_pair*, *RPE*, *reverse*
+```
+
+The image can be a single reversed b=0 volume, which is paired with the first
+b=0 volume of the DWI series automatically, or a ready-made pair with the DWI's
+own direction first. To choose the file yourself, use **Set Reverse PE Image...**
+in the GUI's subject list, or `--rpe` with `--dwi` on the command line.
+`dti-alps run ... --dry-run` prints the image each subject resolved to.
 
 ## Usage
 
