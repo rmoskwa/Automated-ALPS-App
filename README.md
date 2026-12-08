@@ -135,12 +135,6 @@ are missing.
 | [MRtrix3](https://www.mrtrix.org/) (required) | https://www.mrtrix.org/download/ | Preprocessing, tensor fitting, brain masking |
 | [FSL](https://fsl.fmrib.ox.ac.uk/fsl/) (required) | https://fsl.fmrib.ox.ac.uk/fsl/fslwiki/FslInstallation | Registration, warping, eddy/topup |
 
-**Versions.** Developed and tested with **MRtrix3 3.0.7** and **FSL 6.0.7**.
-MRtrix3 3.0.0 or newer is required, since `dwifslpreproc` does not exist under
-that name in earlier releases. Other FSL 6.0 releases are expected to work but
-are not routinely tested. A CUDA build of `eddy` is used when one is on your
-`PATH`, with the CPU build as the fallback.
-
 <details>
 <summary><b>MRtrix3 commands used, by pipeline stage</b></summary>
 
@@ -187,8 +181,7 @@ Each subject is a folder holding:
 
 **Single-shell data only.** The pipeline fits one diffusion tensor and expects
 b=0 volumes plus a single diffusion-weighted shell, typically around
-b=1000 s/mm². Multi-shell acquisitions are not supported yet: extract one shell
-first, for example with MRtrix3's `dwiextract -shells 0,1000`.
+b=1000 s/mm². Multi-shell acquisitions are not supported yet.
 
 **Phase encoding.** The phase-encoding direction and total readout time are read
 from the JSON sidecar (`PhaseEncodingDirection`, `TotalReadoutTime`). Without a
@@ -222,63 +215,6 @@ b=0 volume of the DWI series automatically, or a ready-made pair with the DWI's
 own direction first. To choose the file yourself, use **Set Reverse PE Image...**
 in the GUI's subject list, or `--rpe` with `--dwi` on the command line.
 `dti-alps run ... --dry-run` prints the image each subject resolved to.
-
-## Example dataset
-
-A worked example on public data: one session of OpenNeuro
-[ds008695](https://openneuro.org/datasets/ds008695) (CC0), which has an AP DWI
-series and a single reversed (PA) b=0 volume. The series is multi-shell, so the
-example extracts the b=800 shell first.
-
-```bash
-# 1. Download one session (about 215 MB). Needs the AWS CLI; no account required.
-aws s3 sync --no-sign-request \
-    s3://openneuro.org/ds008695/sub-01/ses-01/dwi raw
-
-# 2. Keep the b=0 volumes and the b=800 shell, alongside the PA image
-mkdir example
-dwiextract raw/sub-01_ses-01_dir-AP_dwi.nii.gz example/sub-01_ses-01_dir-AP_dwi.nii.gz \
-    -fslgrad raw/sub-01_ses-01_dir-AP_dwi.bvec raw/sub-01_ses-01_dir-AP_dwi.bval \
-    -shells 0,800 \
-    -export_grad_fsl example/sub-01_ses-01_dir-AP_dwi.bvec example/sub-01_ses-01_dir-AP_dwi.bval
-cp raw/sub-01_ses-01_dir-AP_dwi.json raw/sub-01_ses-01_dir-PA_dwi.* example/
-
-# 3. Run the pipeline with distortion correction from the AP/PA pair
-dti-alps run --subjects example --rpe-scheme pair --output example_out
-```
-
-In the GUI, the equivalent of step 3 is: **Add Folder...** → `example`, set
-**RPE Scheme** to `pair`, choose an output directory, and press **Run Pipeline**.
-
-**What to expect.** One subject, named `example` after its folder, completing
-all nine stages. On a workstation with a CUDA build of `eddy` this takes about
-8 minutes; CPU-only `eddy` takes considerably longer.
-
-```
-example_out/
-├── alps_results.csv                # Standard ROI placement
-├── alps_results_rois_adaptive.csv  # Adaptive ROI placement
-├── dti_alps_<timestamp>.log
-└── example/
-    ├── example_b0_pair.nii.gz      # the AP+PA pair built for distortion correction
-    ├── example_dwi_preproc.nii.gz  # corrected DWI series
-    ├── example_FA.nii.gz           # FA, eigenvalue and eigenvector maps
-    ├── registration/
-    ├── rois/
-    └── rois_adaptive/
-```
-
-Reference values from our run (MRtrix3 3.0.7, FSL 6.0.7, `eddy_cuda10.2`):
-
-| ROI placement | ALPS-LAB left / right / combined | ALPS-PAS left / right / combined |
-|---------------|----------------------------------|----------------------------------|
-| Standard (`alps_results.csv`) | 1.91 / 1.67 / 1.79 | 2.19 / 1.94 / 2.06 |
-| Adaptive (`alps_results_rois_adaptive.csv`) | 1.65 / 1.48 / 1.57 | 1.90 / 1.82 / 1.86 |
-
-Your numbers will not match to every decimal: GPU `eddy` is not bit-reproducible
-and tool versions differ. Across our own test runs of this session the Adaptive
-values moved by about 0.01 and the Standard values by up to about 0.1. `dti-alps view example_out`
-opens the result so you can check the ROI placement.
 
 ## Usage
 
