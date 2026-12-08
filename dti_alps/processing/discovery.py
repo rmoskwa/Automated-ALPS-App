@@ -213,6 +213,63 @@ def check_unique_subject_ids(subjects: list["SubjectFiles"]) -> None:
     raise SubjectIdCollisionError("\n".join(lines))
 
 
+class MissingReversePeError(Exception):
+    """
+    The ``pair`` RPE scheme is selected but some runs have no reverse-PE image.
+
+    Raised before any data is touched: without the image ``dwifslpreproc``
+    rejects its arguments, but only after denoising and Gibbs removal have run,
+    which on a large series is the better part of an hour wasted per subject.
+
+    Raised by :func:`check_reverse_pe_available`, which both front ends reach
+    through ``BatchRunner.run_batch``.
+    """
+
+
+def subjects_missing_reverse_pe(
+    subjects: list["SubjectFiles"], rpe_scheme: str, use_synb0: bool = False
+) -> list["SubjectFiles"]:
+    """
+    The runs that cannot be preprocessed because they lack a reverse-PE image.
+
+    Only the ``pair`` scheme consumes one, and only on the standard route: with
+    synB0-DISCO the distortion field comes from the synB0 outputs and the RPE
+    scheme is never read. Everywhere else the answer is the empty list.
+    """
+    if rpe_scheme != "pair" or use_synb0:
+        return []
+    return [s for s in subjects if not s.reverse_pe_path]
+
+
+def check_reverse_pe_available(
+    subjects: list["SubjectFiles"], rpe_scheme: str, use_synb0: bool = False
+) -> None:
+    """
+    Raise :class:`MissingReversePeError` if any run lacks a needed reverse-PE image.
+
+    See :func:`subjects_missing_reverse_pe` for when one is needed. The message
+    names the runs and the remedies in both front ends' terms, since a GUI user
+    reads it too.
+    """
+    missing = subjects_missing_reverse_pe(subjects, rpe_scheme, use_synb0)
+    if not missing:
+        return
+
+    shown = [f"  {s.subject_id}  ({s.dwi_path})" for s in missing[:10]]
+    if len(missing) > 10:
+        shown.append(f"  ... and {len(missing) - 10} more")
+    lines = [
+        f"The RPE scheme is 'pair', but {len(missing)} subject(s) have no reverse "
+        "phase-encoding image:",
+        *shown,
+        "Put the reverse-PE b=0 image in the subject's folder under a name discovery "
+        "recognises (e.g. *_PA.nii.gz, *b0_pair*, *RPE*), pass it with --rpe for a "
+        "single --dwi subject, or choose the 'none' RPE scheme to run without "
+        "susceptibility distortion correction.",
+    ]
+    raise MissingReversePeError("\n".join(lines))
+
+
 @dataclass
 class SubjectFiles:
     """

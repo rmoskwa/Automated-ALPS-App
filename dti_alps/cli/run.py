@@ -647,7 +647,12 @@ def execute(args: argparse.Namespace) -> int:
     """Run the pipeline over the resolved cohort. Returns the process exit code."""
     from ..processing.batch import BatchRunner
     from ..processing.config_io import ProtocolError
-    from ..processing.discovery import SubjectIdCollisionError, check_unique_subject_ids
+    from ..processing.discovery import (
+        MissingReversePeError,
+        SubjectIdCollisionError,
+        check_reverse_pe_available,
+        check_unique_subject_ids,
+    )
     from ..processing.run_log import LogFileSink
     from ..processing.state import BatchState
     from . import render
@@ -673,6 +678,11 @@ def execute(args: argparse.Namespace) -> int:
     try:
         check_unique_subject_ids(subjects)
     except SubjectIdCollisionError as err:
+        return fail(str(err))
+
+    try:
+        check_reverse_pe_available(subjects, config.rpe_scheme, config.use_synb0)
+    except MissingReversePeError as err:
         return fail(str(err))
 
     missing = preflight(config.use_synb0)

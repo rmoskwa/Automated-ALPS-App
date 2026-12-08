@@ -570,6 +570,24 @@ class TestExitCodes:
         assert code == EXIT_USAGE
         assert "--id-depth" in capsys.readouterr().err
 
+    def test_pair_scheme_without_reverse_pe_is_a_usage_error(self, cohort, tmp_path, capsys):
+        code = run_verb.execute(
+            _parse(
+                "--subjects",
+                str(cohort),
+                "--output",
+                str(tmp_path / "out"),
+                "--rpe-scheme",
+                "pair",
+            )
+        )
+
+        err = capsys.readouterr().err
+        assert code == EXIT_USAGE
+        assert "no reverse" in err
+        assert "sub-01" in err and "sub-02" in err
+        assert not (tmp_path / "out").exists()
+
     def test_missing_tools_are_exit_three(self, cohort, tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(run_verb, "preflight", lambda use_synb0: ["fnirt", "dwi2mask"])
 

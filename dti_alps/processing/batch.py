@@ -168,16 +168,23 @@ class BatchRunner:
             processing would silently overwrite one subject's results with
             another's. Both front ends reach the guard here.
 
+        MissingReversePeError
+            If the ``pair`` RPE scheme is selected and a run has no reverse-PE
+            image. Also checked before any data is touched: ``dwifslpreproc``
+            would reject the run, but only after the earlier stages had run.
+
         Returns
         -------
         bool
             True if all subjects succeeded, False if any failed
         """
         # Import here to avoid circular imports
-        from .discovery import check_unique_subject_ids
+        from .discovery import check_reverse_pe_available, check_unique_subject_ids
         from .pipeline import PipelineRunner
 
         check_unique_subject_ids(self.batch_state.subjects)
+        config = self.batch_state.config
+        check_reverse_pe_available(self.batch_state.subjects, config.rpe_scheme, config.use_synb0)
 
         total = self.batch_state.total_subjects
         self._notify(BatchStart(total))
