@@ -444,11 +444,19 @@ class TestRoiDisplayName:
     def test_known_tokens(self):
         assert roi_display_name("rois") == "Sphere 2.5mm"
         assert roi_display_name("sphere3") == "Sphere 3.0mm"
-        assert roi_display_name("squarev9") == "Square 3x3"
-        assert roi_display_name("squarev4") == "Square 2x2"
+        assert roi_display_name("square6") == "Square 6.0mm"
+        assert roi_display_name("square4p5") == "Square 4.5mm"
+        assert roi_display_name("square10") == "Square 10.0mm"
+
+    @pytest.mark.parametrize("retired", ["squarev9", "squarev4"])
+    def test_retired_square_tokens_are_no_longer_recognised(self, retired):
+        # No "Square 3x3" / "Square 2x2": a retired token gets only the generic
+        # fallback every unknown directory name gets.
+        assert roi_display_name(retired) == retired.title()
+        assert roi_display_name(f"{retired}_adaptive") == f"{retired.title()} (a)"
 
     def test_adaptive_suffix(self):
-        assert roi_display_name("squarev9_adaptive") == "Square 3x3 (a)"
+        assert roi_display_name("square6_adaptive") == "Square 6.0mm (a)"
         assert roi_display_name("rois_adaptive") == "Sphere 2.5mm (a)"
 
 
@@ -558,12 +566,12 @@ class TestLoadSessionBasic:
         assert model.has_brain_mask is False
 
     def test_multiple_roi_types_ordered(self, tmp_path):
-        _make_subject(tmp_path, "sub-01", ["rois", "squarev9"])
+        _make_subject(tmp_path, "sub-01", ["rois", "square6"])
         _write_csv(
             tmp_path / "alps_results.csv", _LAB_HEADER, [["sub-01", "1", "1", "1", "ok", ""]]
         )
         _write_csv(
-            tmp_path / "alps_results_squarev9.csv",
+            tmp_path / "alps_results_square6.csv",
             _LAB_HEADER,
             [["sub-01", "2", "2", "2", "ok", ""]],
         )
@@ -572,7 +580,7 @@ class TestLoadSessionBasic:
 
         assert result.roi_options == [
             ("rois", "Sphere 2.5mm"),
-            ("squarev9", "Square 3x3"),
+            ("square6", "Square 6.0mm"),
         ]
 
 
@@ -614,7 +622,7 @@ class TestLoadSessionErrors:
 
 class TestSetRoiTypeAndMetrics:
     def _build(self, tmp_path):
-        _make_subject(tmp_path, "sub-01", ["rois", "squarev9"])
+        _make_subject(tmp_path, "sub-01", ["rois", "square6"])
         # Default rois CSV: Both method, status "completed".
         _write_csv(
             tmp_path / "alps_results.csv",
@@ -631,9 +639,9 @@ class TestSetRoiTypeAndMetrics:
             ],
             [["sub-01", "1.1", "1.2", "1.15", "0.9", "0.95", "0.925", "completed", ""]],
         )
-        # squarev9 CSV: PAS only, status "failed".
+        # square6 CSV: PAS only, status "failed".
         _write_csv(
-            tmp_path / "alps_results_squarev9.csv",
+            tmp_path / "alps_results_square6.csv",
             _PAS_HEADER,
             [["sub-01", "0.5", "0.6", "0.55", "failed", "bad fit"]],
         )
@@ -664,7 +672,7 @@ class TestSetRoiTypeAndMetrics:
         # Tree status is frozen on the record from the initial (default) CSV.
         assert session.subjects[0].status == "completed"
 
-        model.set_roi_type("squarev9")
+        model.set_roi_type("square6")
         assert model.current_alps_method == "ALPS-PAS"
 
         m = model.current_metrics()
@@ -682,7 +690,7 @@ class TestSetRoiTypeAndMetrics:
         model.load_session(tmp_path)
         model.select_subject("sub-01")
 
-        model.set_roi_type("squarev9")
+        model.set_roi_type("square6")
         assert model.current_alps_method == "ALPS-PAS"
 
         model.set_roi_type("rois")  # 'rois' table is already cached from load
@@ -712,8 +720,8 @@ class TestSetRoiTypeAndMetrics:
 
 class TestDiscoverRoiOptions:
     def test_default_first_then_alphabetical(self, tmp_path):
-        _make_subject(tmp_path, "sub-01", ["squarev9", "rois", "sphere2p5"])
-        assert discover_roi_options(tmp_path) == ["rois", "sphere2p5", "squarev9"]
+        _make_subject(tmp_path, "sub-01", ["square6", "rois", "sphere2p5"])
+        assert discover_roi_options(tmp_path) == ["rois", "sphere2p5", "square6"]
 
 
 class TestDefaultWindow:

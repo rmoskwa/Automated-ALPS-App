@@ -59,7 +59,7 @@ RPE_SCHEMES = {
 class RoiShape:
     """One selectable ROI shape: its token, GUI label, engine geometry, default."""
 
-    token: str  # input-selection token, e.g. "sphere3", "squarev9"
+    token: str  # input-selection token, e.g. "sphere3"
     label: str  # GUI display text, e.g. "Sphere 3.0mm"
     geometry: dict  # engine contract value passed into BatchConfig.roi_shapes
     default: bool  # the one canonical default (pre-check + empty-selection fallback)
@@ -69,8 +69,6 @@ ROI_SHAPES = (
     RoiShape("sphere2", "Sphere 2.0mm", {"type": "sphere", "radius": 2.0}, False),
     RoiShape("sphere2p5", "Sphere 2.5mm", {"type": "sphere", "radius": 2.5}, True),
     RoiShape("sphere3", "Sphere 3.0mm", {"type": "sphere", "radius": 3.0}, False),
-    RoiShape("squarev4", "Square 2x2", {"type": "squarev4"}, False),
-    RoiShape("squarev9", "Square 3x3", {"type": "squarev9"}, False),
 )
 
 # File type filters for file dialogs

@@ -111,7 +111,7 @@ class TestPrecedence:
             pe_direction="LR",
             rpe_scheme="pair",
             adaptive_roi_placement="Standard",
-            roi_shapes=[{"type": "squarev4"}],
+            roi_shapes=[{"type": "square", "length": 4.5}],
         )
 
         config = run_verb.build_config(_args(config=path))
@@ -121,7 +121,7 @@ class TestPrecedence:
         assert config.pe_direction == "LR"
         assert config.rpe_scheme == "pair"
         assert config.adaptive_roi_placement == "Standard"
-        assert config.roi_shapes == [{"type": "squarev4"}]
+        assert config.roi_shapes == [{"type": "square", "length": 4.5}]
 
     def test_omitted_stage_flags_do_not_re_enable_a_disabled_stage(self, tmp_path):
         """`store_true` absence means "say nothing", not "run it"."""
@@ -157,7 +157,7 @@ class TestPrecedence:
             synb0_eddy_options={"repol": True},
             flirt_options={"-dof": "9"},
             fnirt_options={"--warpres": "8,8,8"},
-            roi_shapes=[{"type": "squarev9"}],
+            roi_shapes=[{"type": "square", "length": 6.0}],
             fa_threshold=0.33,
             alps_method="ALPS-PAS",
             adaptive_roi_placement="Standard",
@@ -243,8 +243,8 @@ class TestRoiFlags:
 
         assert config.roi_shapes == [
             {"type": "sphere", "radius": 3.0},
-            {"type": "squarev9"},
-            {"type": "squarev4"},
+            {"type": "square", "length": 4.5},
+            {"type": "square", "length": 6.0},
         ]
 
     def test_no_shape_flag_leaves_the_default(self):
@@ -262,6 +262,22 @@ class TestRoiFlags:
 
         assert exc.value.code == EXIT_USAGE
         assert "between 1.0 and 6.0 mm" in capsys.readouterr().err
+
+    def test_square_accepts_both_bounds(self):
+        config = run_verb.build_config(_args(square="2.0,10.0"))
+
+        assert config.roi_shapes == [
+            {"type": "square", "length": 2.0},
+            {"type": "square", "length": 10.0},
+        ]
+
+    @pytest.mark.parametrize("length", ["1.5", "10.5", "nan"])
+    def test_square_outside_the_range_is_rejected_with_the_range_stated(self, length, capsys):
+        with pytest.raises(SystemExit) as exc:
+            _args(square=length)
+
+        assert exc.value.code == EXIT_USAGE
+        assert "between 2.0 and 10.0 mm" in capsys.readouterr().err
 
     def test_roi_method_is_tri_state(self):
         """Three values, spelled identically by both verbs."""
@@ -302,8 +318,7 @@ class TestRoiFlags:
 
         shared = {
             "--sphere",
-            "--squarev9",
-            "--squarev4",
+            "--square",
             "--search-x",
             "--search-y",
             "--search-z",
@@ -317,7 +332,7 @@ class TestRoiFlags:
 
 
 def _shape_argv():
-    return ["--subjects", "/d", "--output", "/o", "--sphere", "3", "--squarev9", "--squarev4"]
+    return ["--subjects", "/d", "--output", "/o", "--sphere", "3", "--square", "4.5,6"]
 
 
 def _flag_names(verb: str) -> set[str]:

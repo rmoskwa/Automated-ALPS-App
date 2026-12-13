@@ -78,7 +78,7 @@ def test_pas_bytes(tmp_path):
             alps_pas_bilateral=0.925,
         )
     ]
-    path = tmp_path / "alps_results_squarev9.csv"
+    path = tmp_path / "alps_results_square6.csv"
     _write_reanalysis_csv(str(path), results, "ALPS-PAS")
 
     assert path.read_bytes() == _expected_bytes(

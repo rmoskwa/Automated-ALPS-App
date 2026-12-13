@@ -127,15 +127,12 @@ class TestBuildBatchState:
                 "sphere2": True,
                 "sphere2p5": False,
                 "sphere3": True,
-                "squarev4": False,
-                "squarev9": True,
             }
         )
         cfg = build_batch_state(form, []).config
         assert cfg.roi_shapes == [
             {"type": "sphere", "radius": 2.0},
             {"type": "sphere", "radius": 3.0},
-            {"type": "squarev9"},
         ]
 
     def test_adaptive_search_maps_five_ints_to_envelope(self):
@@ -540,7 +537,7 @@ class TestGuiToProtocolConvergence:
             output_dir="/home/someone/out",
             staging_enabled=True,
             staging_dir_raw="/fast/local",
-            roi_shape_flags={"sphere2p5": True, "squarev9": True},
+            roi_shape_flags={"sphere2p5": True, "sphere3": True},
             output_flags={"denoised_dwi": False, "tensor": False, "log_file": False},
             cli_options={
                 "dwidenoise": {"-nthreads": OptionState(True, "8", "int")},

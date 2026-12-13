@@ -23,6 +23,7 @@ module consumes it and adds the GUI-side display-name mapping. The FA/V1 globs
 stay here -- their only consumer is this loader.
 """
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,12 +44,17 @@ _MIN_WL_WIDTH = 1e-6
 # --------------------------------------------------------------------------- #
 # Display-name mapping (GUI text; lives in the model, never in the engine)
 # --------------------------------------------------------------------------- #
+# The size part of a shape token once its "p" is read back as a decimal point.
+_SIZE_PATTERN = re.compile(r"\d+(\.\d+)?")
+
+
 def roi_display_name(token: str) -> str:
     """Convert an ROI token to its human-readable display name.
 
     ``rois`` -> ``Sphere 2.5mm`` (the default sphere); ``sphere3`` -> ``Sphere 3.0mm``;
-    ``squarev9`` -> ``Square 3x3``; ``squarev4`` -> ``Square 2x2``. A
-    ``_adaptive`` suffix becomes a trailing `` (a)``.
+    ``square4p5`` -> ``Square 4.5mm``. A ``_adaptive`` suffix becomes a trailing
+    `` (a)``. Anything else (an unrelated ``rois_*`` directory, a retired token)
+    falls back to its title-cased name.
     """
     is_adaptive = token.endswith("_adaptive")
     base_type = token[:-9] if is_adaptive else token
@@ -56,17 +62,12 @@ def roi_display_name(token: str) -> str:
 
     if base_type == "rois":
         return f"Sphere {results_layout.DEFAULT_SPHERE_RADIUS:.1f}mm{adaptive_suffix}"
-    elif base_type.startswith("sphere"):
-        # e.g. "sphere3p5" -> "Sphere 3.5mm", "sphere2" -> "Sphere 2.0mm"
-        radius_str = base_type[6:].replace("p", ".")
-        radius = float(radius_str)
-        return f"Sphere {radius:.1f}mm{adaptive_suffix}"
-    elif base_type == "squarev9":
-        return f"Square 3x3{adaptive_suffix}"
-    elif base_type == "squarev4":
-        return f"Square 2x2{adaptive_suffix}"
-    else:
-        return base_type.replace("_", " ").title() + adaptive_suffix
+    for kind in ("sphere", "square"):
+        # e.g. "sphere3p5" -> "Sphere 3.5mm", "square6" -> "Square 6.0mm"
+        size_str = base_type.removeprefix(kind).replace("p", ".")
+        if base_type.startswith(kind) and _SIZE_PATTERN.fullmatch(size_str):
+            return f"{kind.title()} {float(size_str):.1f}mm{adaptive_suffix}"
+    return base_type.replace("_", " ").title() + adaptive_suffix
 
 
 def discover_roi_options(output_folder: Path) -> list[str]:

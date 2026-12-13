@@ -137,8 +137,8 @@ class PipelineState:
     fnirt_options: dict[str, Any] = field(default_factory=dict)
 
     # Stage 8: ROI placement parameters
-    # ROI shapes to create - list of dicts with 'type' and optional 'radius'
-    # e.g., [{'type': 'sphere', 'radius': 2.5}, {'type': 'squarev9'}]
+    # ROI shapes to create - geometry dicts: a 'type' plus that kind's size in mm
+    # e.g., [{'type': 'sphere', 'radius': 2.5}, {'type': 'square', 'length': 6.0}]
     roi_shapes: list[dict[str, Any]] = field(
         default_factory=lambda: [{"type": "sphere", "radius": results_layout.DEFAULT_SPHERE_RADIUS}]
     )
@@ -270,7 +270,7 @@ class BatchConfig:
     fnirt_options: dict[str, Any] = field(default_factory=dict)
 
     # ROI placement parameters
-    # ROI shapes to create - list of dicts with 'type' and optional 'radius'
+    # ROI shapes to create - geometry dicts: a 'type' plus that kind's size in mm
     roi_shapes: list[dict[str, Any]] = field(
         default_factory=lambda: [{"type": "sphere", "radius": results_layout.DEFAULT_SPHERE_RADIUS}]
     )

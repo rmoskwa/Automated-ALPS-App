@@ -134,6 +134,17 @@ class TestValidators:
         assert exc.value.code == cli_main.EXIT_USAGE
         assert "between 1.0 and 6.0 mm" in capsys.readouterr().err
 
+    def test_comma_separated_square_lengths_all_parse(self, calls):
+        cli_main.main(["reanalyze", "/out", "--square", "2,4.5,10"])
+        assert calls["reanalyze"].square == [2.0, 4.5, 10.0]
+
+    @pytest.mark.parametrize("length", ["1.5", "10.5"])
+    def test_square_outside_the_range_states_the_range(self, length, capsys):
+        with pytest.raises(SystemExit) as exc:
+            cli_main.main(["reanalyze", "/out", "--square", length])
+        assert exc.value.code == cli_main.EXIT_USAGE
+        assert "between 2.0 and 10.0 mm" in capsys.readouterr().err
+
 
 class TestExitCodes:
     """The verb's return value becomes the process exit code."""
@@ -154,4 +165,19 @@ class TestExitCodes:
         assert cli_main.main(["reanalyze", "/out"]) == 0
         assert [(s.shape_type, s.sphere_radius, s.name) for s in shapes] == [
             ("sphere", 2.5, "rois")
+        ]
+
+    def test_reanalyze_square_flag_yields_square_shapes(self, monkeypatch):
+        from dti_alps.processing import reanalysis
+
+        shapes = []
+        monkeypatch.setattr(
+            reanalysis, "run_reanalysis", lambda **kwargs: shapes.append(kwargs["roi_shape"])
+        )
+
+        assert cli_main.main(["reanalyze", "/out", "--sphere", "3", "--square", "4.5,6"]) == 0
+        assert [(s.shape_type, s.size_mm, s.name) for s in shapes] == [
+            ("sphere", 3.0, "sphere3"),
+            ("square", 4.5, "square4p5"),
+            ("square", 6.0, "square6"),
         ]

@@ -29,6 +29,11 @@ def test_exactly_one_default_shape():
     assert sum(shape.default for shape in ROI_SHAPES) == 1
 
 
+def test_catalog_offers_spheres_only():
+    """The voxel-count squares are retired; mm squares arrive with the ROI shapes list."""
+    assert {shape.geometry["type"] for shape in ROI_SHAPES} == {"sphere"}
+
+
 def test_default_shape_is_sphere_2p5mm():
     """The canonical default is the 2.5 mm sphere (PRD 0025)."""
     default = next(shape for shape in ROI_SHAPES if shape.default)

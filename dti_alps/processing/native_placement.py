@@ -6,7 +6,7 @@ The *paths in -> mask files on disk* twin of the pure ``roi_placement`` leaf
 kernels into the one native-placement body both callers share: it transforms the
 four ROI templates into native space (cache-if-exists ``applywarp`` via the
 injected :class:`ToolRunner`), finds each template centroid, loads V1/L2/L3 only
-as the shape/adaptive placement need them (with the V1-missing fallbacks), jointly
+when adaptive placement needs them (with the V1-missing fallback), jointly
 adapts each projection/association pair, creates the masks, and saves them under
 ``results_layout.roi_mask_name``.
 
@@ -27,18 +27,17 @@ import numpy as np
 from . import results_layout
 from .constants import AdaptiveSearchConfig
 from .roi_placement import (
+    SHAPE_KINDS,
     adaptive_roi_pair_placement,
     calculate_roi_quality,
-    create_sphere_mask,
-    create_square_v4_mask,
-    create_square_v9_mask,
+    create_shape_mask,
     find_mask_centroid,
 )
 from .tool_runner import ToolRunner
 
 
 class ROIPlacementError(Exception):
-    """Raised on a failed template transform or an empty transformed ROI.
+    """Raised on an unknown shape kind, a failed transform, or an empty transformed ROI.
 
     The neutral failure signal of the placement shell: the shell lives in an
     engine leaf and must not import ``ROIPlacementResult`` from
@@ -58,7 +57,7 @@ def place_rois_in_native(
     roi_dir: Path,
     prefix: str,
     shape_type: str,
-    sphere_radius: float | None,
+    size_mm: float,
     adaptive: bool,
     search: AdaptiveSearchConfig | None = None,
     v1_path: str | None = None,
@@ -90,9 +89,9 @@ def place_rois_in_native(
     prefix : str
         Subject identifier; drives the transformed + mask filenames.
     shape_type : str
-        "sphere", "squarev9", or "squarev4".
-    sphere_radius : float or None
-        Sphere radius in mm (only for the sphere shape).
+        The shape kind: "sphere" or "square".
+    size_mm : float
+        The shape size in mm: the sphere's radius or the square's side length.
     adaptive : bool
         Whether to jointly adapt each projection/association pair.
     search : AdaptiveSearchConfig or None
@@ -100,8 +99,7 @@ def place_rois_in_native(
         builds a fresh default (``3 / 1 / 2 / 1 / 1``). Ignored when
         ``adaptive`` is False (Standard placement runs no search).
     v1_path, l2_path, l3_path : str or None
-        Eigenvector / eigenvalue paths, loaded only when the shape or adaptive placement
-        needs them.
+        Eigenvector / eigenvalue paths, loaded only for adaptive placement.
     log : callable
         Sink for progress lines.
 
@@ -114,7 +112,8 @@ def place_rois_in_native(
     Raises
     ------
     ROIPlacementError
-        On a failed template transform or a transformed ROI with no voxels.
+        On an unknown shape kind, a failed template transform, or a transformed
+        ROI with no voxels.
     """
     # The search envelope is only consulted for adaptive placement; default it
     # here so callers that never adapt need not build one.
@@ -126,38 +125,35 @@ def place_rois_in_native(
     fa_data = ref_img.get_fdata()
     voxel_size = ref_img.header.get_zooms()[:3]
 
-    # Log ROI shape info
-    if shape_type == "sphere":
-        log(f"  Shape: sphere, radius: {sphere_radius} mm")
-    else:
-        log(f"  Shape: {shape_type}")
+    def build_mask(centroid: tuple[int, int, int]) -> np.ndarray:
+        return create_shape_mask(shape_type, ref_shape, centroid, size_mm, voxel_size)
+
+    # Reject an unknown kind before any transform runs or mask is written.
+    if shape_type not in SHAPE_KINDS:
+        raise ROIPlacementError(
+            f"Unknown ROI shape kind {shape_type!r}; expected one of {SHAPE_KINDS}"
+        )
+
+    log(f"  Shape: {shape_type}, size: {size_mm} mm")
 
     v1_data = None
 
-    # Load V1 data if adaptive placement is enabled OR if using squarev4 (needs V1 for config selection)
-    needs_v1_data = adaptive or shape_type == "squarev4"
-    if needs_v1_data:
-        if adaptive:
-            log(
-                f"  Adaptive ROI placement enabled "
-                f"(±{search.search_x} X, ±{search.search_y} Y, ±{search.search_z} Z voxels)"
-            )
-            log(
-                f"  Association ROIs constrained to ±{search.max_y_drift} Y, "
-                f"±{search.max_z_drift} Z voxels from projection ROI"
-            )
-        if shape_type == "squarev4":
-            log("  Square 2x2: V1-optimized configuration selection enabled")
-        # Load V1 data for fiber orientation analysis
+    # Load V1 data for fiber orientation analysis (adaptive placement only)
+    if adaptive:
+        log(
+            f"  Adaptive ROI placement enabled "
+            f"(±{search.search_x} X, ±{search.search_y} Y, ±{search.search_z} Z voxels)"
+        )
+        log(
+            f"  Association ROIs constrained to ±{search.max_y_drift} Y, "
+            f"±{search.max_z_drift} Z voxels from projection ROI"
+        )
         if v1_path and os.path.exists(v1_path):
             v1_data = nib.load(v1_path).get_fdata()
         else:
             log("  WARNING: V1 data not available")
-            if adaptive:
-                log("  Skipping adaptive placement")
-                adaptive = False
-            if shape_type == "squarev4":
-                log("  Squarev4 will use default configuration")
+            log("  Skipping adaptive placement")
+            adaptive = False
 
     # Load L2/L3 data for radial asymmetry penalty in adaptive placement
     l2_data = None
@@ -218,19 +214,8 @@ def place_rois_in_native(
 
         if adaptive and v1_data is not None:
             # Calculate original purities for logging
-            if shape_type == "sphere":
-                orig_proj_mask = create_sphere_mask(
-                    ref_shape, proj_centroid, sphere_radius, voxel_size
-                )
-                orig_assoc_mask = create_sphere_mask(
-                    ref_shape, assoc_centroid, sphere_radius, voxel_size
-                )
-            elif shape_type == "squarev4":
-                orig_proj_mask = create_square_v4_mask(ref_shape, proj_centroid, v1_data, "proj")
-                orig_assoc_mask = create_square_v4_mask(ref_shape, assoc_centroid, v1_data, "assoc")
-            else:
-                orig_proj_mask = create_square_v9_mask(ref_shape, proj_centroid)
-                orig_assoc_mask = create_square_v9_mask(ref_shape, assoc_centroid)
+            orig_proj_mask = build_mask(proj_centroid)
+            orig_assoc_mask = build_mask(assoc_centroid)
 
             orig_proj_purity, _, _, _ = calculate_roi_quality(
                 v1_data, fa_data, orig_proj_mask, "proj"
@@ -253,7 +238,7 @@ def place_rois_in_native(
                 fa_data,
                 ref_shape,
                 voxel_size,
-                radius_mm=sphere_radius or results_layout.DEFAULT_SPHERE_RADIUS,
+                size_mm=size_mm,
                 search_x=search.search_x,
                 search_y=search.search_y,
                 search_z=search.search_z,
@@ -309,12 +294,7 @@ def place_rois_in_native(
         roi_centroids[assoc_name] = assoc_centroid
 
         # Create and save projection ROI mask
-        if shape_type == "sphere":
-            proj_mask = create_sphere_mask(ref_shape, proj_centroid, sphere_radius, voxel_size)
-        elif shape_type == "squarev4":
-            proj_mask = create_square_v4_mask(ref_shape, proj_centroid, v1_data, "proj")
-        else:
-            proj_mask = create_square_v9_mask(ref_shape, proj_centroid)
+        proj_mask = build_mask(proj_centroid)
         n_voxels = int(np.sum(proj_mask))
         log(f"    Created {proj_name} with {n_voxels} voxels")
 
@@ -324,12 +304,7 @@ def place_rois_in_native(
         roi_native_paths[proj_name] = str(proj_path)
 
         # Create and save association ROI mask
-        if shape_type == "sphere":
-            assoc_mask = create_sphere_mask(ref_shape, assoc_centroid, sphere_radius, voxel_size)
-        elif shape_type == "squarev4":
-            assoc_mask = create_square_v4_mask(ref_shape, assoc_centroid, v1_data, "assoc")
-        else:
-            assoc_mask = create_square_v9_mask(ref_shape, assoc_centroid)
+        assoc_mask = build_mask(assoc_centroid)
         n_voxels = int(np.sum(assoc_mask))
         log(f"    Created {assoc_name} with {n_voxels} voxels")
 

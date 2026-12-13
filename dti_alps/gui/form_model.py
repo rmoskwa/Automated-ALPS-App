@@ -141,8 +141,7 @@ class FormState:
     output_dir: str = ""
     staging_enabled: bool = False
     staging_dir_raw: str = ""
-    # Checkbox booleans keyed by shape token: sphere2, sphere2p5, sphere3,
-    # squarev4, squarev9.
+    # Checkbox booleans keyed by shape token: sphere2, sphere2p5, sphere3.
     roi_shape_flags: dict[str, bool] = field(default_factory=dict)
     # Output-retention booleans keyed by artifact (denoised_dwi, tensor, ...).
     output_flags: dict[str, bool] = field(default_factory=dict)

@@ -67,7 +67,7 @@ def _seed_common(tmp_path):
         "roi_dir": roi_dir,
         "prefix": "sub-01",
         "shape_type": "sphere",
-        "sphere_radius": 3.0,
+        "size_mm": 3.0,
         "v1_path": str(v1_path),
         "l2_path": str(l2_path),
         "l3_path": str(l3_path),
@@ -109,6 +109,37 @@ def _seed_cache(kwargs):
         nib.save(
             nib.Nifti1Image(_blob(), np.eye(4)),
             str(kwargs["reg_dir"] / f"sub-01_{name}_transformed.nii.gz"),
+        )
+
+
+# --- Shape dispatch: a square geometry reaches the square builder ------------
+
+
+@pytest.mark.parametrize("adaptive", [False, True], ids=["Standard", "Adaptive"])
+def test_square_geometry_writes_single_slice_square_masks(tmp_path, adaptive):
+    kwargs = _seed_common(tmp_path) | {"shape_type": "square", "size_mm": 2.0}
+    _seed_cache(kwargs)
+
+    mask_paths, centroids = place_rois_in_native(
+        runner=FakeToolRunner(), applywarp_cmd=APPLYWARP, adaptive=adaptive, **kwargs
+    )
+
+    # 1 mm voxels (identity affine), 2.0 mm square -> half-length 1.0 mm,
+    # boundary inclusive -> a 3x3 block on the centroid's own Z slice.
+    for name in ROI_NAMES:
+        mask = nib.load(mask_paths[name]).get_fdata() > 0
+        cx, cy, cz = centroids[name]
+        expected = {(x, y, cz) for x in range(cx - 1, cx + 2) for y in range(cy - 1, cy + 2)}
+        assert {tuple(int(v) for v in c) for c in zip(*np.where(mask))} == expected
+
+
+def test_unknown_shape_kind_raises_placement_error(tmp_path):
+    kwargs = _seed_common(tmp_path) | {"shape_type": "cube", "size_mm": 4.0}
+    _seed_cache(kwargs)
+
+    with pytest.raises(ROIPlacementError, match="cube"):
+        place_rois_in_native(
+            runner=FakeToolRunner(), applywarp_cmd=APPLYWARP, adaptive=False, **kwargs
         )
 
 

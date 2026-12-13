@@ -69,14 +69,17 @@ The artifact the engine writes and the viewer/reports read. Owned by
 `processing/results_layout.py`.
 
 - **ROI type / token** — the machine name of an ROI configuration as it appears on
-  disk: `rois` (the default 2.5 mm sphere), `squarev9`, `squarev4`, `sphere3`,
+  disk: `rois` (the default 2.5 mm sphere), `sphere3`, `square6`, `square4p5`,
   optionally suffixed `_adaptive`. The engine speaks **tokens**; the GUI maps a token
-  to a **display name** (`"Square 3x3"`, `"Sphere 2.5mm (a)"`) for the user.
-- **Geometry → token** — `shape_token(shape_type, sphere_radius)` is the single home
-  for turning an ROI *geometry* into its base token, including the **default
-  collapse**: the default 2.5 mm sphere is the bare `rois` token, every other sphere is
-  `sphere{radius}` (`3.0 → sphere3`), squares pass through by type. Every writer
-  calls it, so the default sphere cannot land in `rois_sphere2p5/`.
+  to a **display name** (`"Square 6.0mm"`, `"Sphere 2.5mm (a)"`) for the user. The
+  voxel-count tokens `squarev4` / `squarev9` are retired and no longer recognised.
+- **Geometry → token** — `shape_token(shape_type, size_mm)` is the single home
+  for turning an ROI *geometry* (a kind plus one size in mm: a sphere's radius, a
+  square's side length) into its base token, including the **default collapse**: the
+  default 2.5 mm sphere is the bare `rois` token, every other sphere is
+  `sphere{radius}` (`3.0 → sphere3`), and a square is `square{length}` with the same
+  number formatting (`4.5 → square4p5`, `6.0 → square6`). Every writer calls it, so
+  the default sphere cannot land in `rois_sphere2p5/`. An unknown kind raises.
 - **ROI directory** — `rois/` for the default, `rois_{token}/` otherwise
   (`{token}_adaptive` when adaptive; the adaptive default is `rois_adaptive/`, not
   `rois_rois_adaptive/`). Built by `roi_dir_name`, parsed by `parse_roi_dir`.
@@ -180,7 +183,8 @@ The typed protocol a background worker sends to a front end. Produced in `proces
 - **ROI shape catalog** (`gui/config.py`, `ROI_SHAPES`) — the single ordered table of
   *selectable* ROI shapes, one frozen **RoiShape**(`token`, `label`, `geometry`,
   `default`) per row. It owns the **closed** input-selection vocabulary (`sphere2`,
-  `sphere2p5`, `sphere3`, `squarev4`, `squarev9`) — distinct from the **open** on-disk
+  `sphere2p5`, `sphere3` — spheres only; squares are CLI-only until the ROI shapes
+  list replaces the catalog) — distinct from the **open** on-disk
   token vocabulary (any reanalysis radius, `_adaptive`, the `rois` default alias) that
   ViewerModel's `roi_display_name` parses. Exactly one row is `default=True`: it
   pre-checks the box and is the "nothing selected" fallback. The engine never imports
@@ -241,14 +245,15 @@ The geometry / quality / search cluster that decides *which voxels* the ALPS for
 reads. A dependency-free, numpy-only leaf, `processing/roi_placement.py`: arrays in →
 masks/tuples out.
 
-- **ROI mask creators** — `create_sphere_mask` (mm-distance, **inclusive** boundary
-  `dist² ≤ r²`, so anisotropic voxels are honoured), `create_square_v9_mask` (a 3×3
-  in-plane block at one Z slice), and `create_square_v4_mask` (a 2×2 block).
-- **V1-optimized corner selection** — squarev4 puts the centroid at one corner of the
-  2×2 and picks the best of four configurations by maximizing mean `|V1_z|`
-  (projection) or `|V1_y|` (association). **Tie-break:** strict `>` in list order, so
-  the **lower-index** configuration wins; falls back to configuration 0 when V1 is
-  absent or every configuration is partly out of bounds.
+- **ROI mask creators** — `create_sphere_mask` (radius in mm) and `create_square_mask`
+  (side length in mm, on the centroid's single axial slice). Both use mm distance on
+  voxel centres with an **inclusive** boundary (`dist² ≤ r²`; `|Δx|, |Δy| ≤ L/2`), so
+  anisotropic voxels are honoured. A square is therefore always odd-sized and centred
+  (on 2 mm voxels: 2.0–3.5 mm → 1 voxel, 4.0–7.5 mm → 3×3, 8.0–10.0 mm → 5×5); a 2×2
+  block is not expressible. `create_shape_mask` dispatches by kind and raises on an
+  unknown one. Size ranges (sphere 1.0–6.0 mm, square 2.0–10.0 mm) live once in
+  `processing/constants.py` (`ROI_SHAPE_SIZES`), read by the CLI validators and the
+  protocol reader.
 - **ROI quality score** — `calculate_roi_quality` returns `(purity,
   direction_strength, mean_fa, combined)` with `combined = purity · direction · FA`,
   then a **crossing-fiber penalty** `sqrt(1.8/ratio)` applied *only* when mean λ2/λ3

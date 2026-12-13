@@ -38,8 +38,11 @@ from .validators import (
     SEARCH_MIN,
     SPHERE_RADIUS_MAX,
     SPHERE_RADIUS_MIN,
+    SQUARE_LENGTH_MAX,
+    SQUARE_LENGTH_MIN,
     validate_search_value,
     validate_sphere_radii,
+    validate_square_lengths,
 )
 
 # --- The --opt stage vocabulary ---------------------------------------------
@@ -294,8 +297,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             f"({SPHERE_RADIUS_MIN}-{SPHERE_RADIUS_MAX} mm), comma-separated"
         ),
     )
-    roi.add_argument("--squarev9", action="store_true", help="3x3 voxel square ROIs")
-    roi.add_argument("--squarev4", action="store_true", help="2x2 voxel square ROIs")
+    roi.add_argument(
+        "--square",
+        type=validate_square_lengths,
+        metavar="LENGTH[,LENGTH,...]",
+        help=(
+            f"Single-slice square ROIs of the given side length(s) "
+            f"({SQUARE_LENGTH_MIN}-{SQUARE_LENGTH_MAX} mm), comma-separated"
+        ),
+    )
     roi.add_argument(
         "--roi-method",
         choices=ROI_METHOD_OPTIONS,
@@ -446,10 +456,8 @@ def _apply_roi(config: BatchConfig, args: argparse.Namespace) -> None:
     shapes: list[dict] = []
     if args.sphere:
         shapes.extend({"type": "sphere", "radius": r} for r in args.sphere)
-    if args.squarev9:
-        shapes.append({"type": "squarev9"})
-    if args.squarev4:
-        shapes.append({"type": "squarev4"})
+    if args.square:
+        shapes.extend({"type": "square", "length": length} for length in args.square)
     if shapes:
         config.roi_shapes = shapes
 

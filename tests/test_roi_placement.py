@@ -5,8 +5,8 @@ These exercise the placement *science* at the pure-function seam in
 ``dti_alps.processing.roi_placement`` -- the mask creators, the quality score,
 and the joint pair-adaptation all take pre-built NumPy arrays and return
 masks/tuples, so no FSL, MRtrix3, or sample ``.nii.gz`` files are needed.
-Expected values are computed *by hand* from the placement rules (corner
-selection, purity, the crossing-fiber penalty, the drift constraint), making
+Expected values are computed *by hand* from the placement rules (the inclusive
+boundary, purity, the crossing-fiber penalty, the drift constraint), making
 each test an independent oracle -- it proves the rule is right rather than
 freezing whatever the code currently emits.
 
@@ -24,8 +24,7 @@ from dti_alps.processing.roi_placement import (
     adaptive_roi_pair_placement,
     calculate_roi_quality,
     create_sphere_mask,
-    create_square_v4_mask,
-    create_square_v9_mask,
+    create_square_mask,
     find_mask_centroid,
 )
 
@@ -63,78 +62,54 @@ class TestSphereMask:
         assert not mask[4, 7, 4]
 
 
-class TestSquareV9Mask:
-    """create_square_v9_mask -- a 3x3 in-plane block at one Z slice."""
+class TestSquareMask:
+    """create_square_mask -- mm half-length membership on one axial slice, inclusive."""
 
-    def test_full_block_is_nine_voxels(self):
-        mask = create_square_v9_mask((8, 8, 8), (4, 4, 4))
-        expected = {(x, y, 4) for x in (3, 4, 5) for y in (3, 4, 5)}
+    VOX2 = (2.0, 2.0, 2.0)
+
+    @pytest.mark.parametrize(
+        ("length_mm", "side_voxels"),
+        [
+            (2.0, 1),  # half 1.0mm: the neighbour at 2mm is out
+            (3.5, 1),  # half 1.75mm: still short of the neighbour
+            (4.0, 3),  # half 2.0mm == one voxel: neighbour ON the boundary is in
+            (7.5, 3),  # half 3.75mm: short of the second neighbour at 4mm
+            (8.0, 5),  # half 4.0mm == two voxels: boundary inclusive again
+            (10.0, 5),  # half 5.0mm: short of the third neighbour at 6mm
+        ],
+    )
+    def test_block_size_at_inclusive_boundaries_on_2mm_voxels(self, length_mm, side_voxels):
+        mask = create_square_mask((11, 11, 11), (5, 5, 5), length_mm, self.VOX2)
+        half = side_voxels // 2
+        span = range(5 - half, 5 + half + 1)
+        # Centred on the centroid, and on the centroid's Z slice only.
+        assert _true_coords(mask) == {(x, y, 5) for x in span for y in span}
+        assert int(mask.sum()) == side_voxels**2
+
+    def test_anisotropic_voxels_use_mm_not_voxel_distance(self):
+        # x voxels 1mm, y voxels 2mm; a 4mm square (half 2mm) spans +-2 voxels
+        # in x but only +-1 in y.
+        mask = create_square_mask((11, 11, 11), (5, 5, 5), 4.0, (1.0, 2.0, 3.0))
+        expected = {(x, y, 5) for x in (3, 4, 5, 6, 7) for y in (4, 5, 6)}
         assert _true_coords(mask) == expected
+
+    @pytest.mark.parametrize("voxel_mm", [1.1, 1.7, 2.2, 2.4])
+    def test_boundary_stays_inclusive_with_float32_header_zooms(self, voxel_mm):
+        # NIfTI headers store voxel sizes as float32, and float32(2.2) is a hair
+        # above 2.2 -- the neighbour exactly on the boundary must not drop out.
+        vox = tuple(np.float32(v) for v in (voxel_mm, voxel_mm, voxel_mm))
+        mask = create_square_mask((11, 11, 11), (5, 5, 5), 2 * voxel_mm, vox)
         assert int(mask.sum()) == 9
+
+    def test_slice_thickness_never_adds_slices(self):
+        # A 10mm square on 1mm-thick slices is still a single axial slice.
+        mask = create_square_mask((11, 11, 11), (5, 5, 5), 10.0, (2.0, 2.0, 1.0))
+        assert {z for _, _, z in _true_coords(mask)} == {5}
 
     def test_truncates_at_volume_edge(self):
         # Centre on the x=0 face: the x=-1 column is dropped, leaving 6 voxels.
-        mask = create_square_v9_mask((8, 8, 8), (0, 4, 4))
-        expected = {(x, y, 4) for x in (0, 1) for y in (3, 4, 5)}
-        assert _true_coords(mask) == expected
-        assert int(mask.sum()) == 6
-
-
-class TestSquareV4CornerSelection:
-    """create_square_v4_mask -- the V1-optimized 2x2 corner choice."""
-
-    # Configurations (centroid as a corner), in selection order:
-    #   0 bottom-left, 1 bottom-right, 2 top-left, 3 top-right.
-    def _config_voxels(self, cx, cy, cz):
-        return {
-            0: {(cx, cy, cz), (cx + 1, cy, cz), (cx, cy + 1, cz), (cx + 1, cy + 1, cz)},
-            1: {(cx - 1, cy, cz), (cx, cy, cz), (cx - 1, cy + 1, cz), (cx, cy + 1, cz)},
-            2: {(cx, cy - 1, cz), (cx + 1, cy - 1, cz), (cx, cy, cz), (cx + 1, cy, cz)},
-            3: {(cx - 1, cy - 1, cz), (cx, cy - 1, cz), (cx - 1, cy, cz), (cx, cy, cz)},
-        }
-
-    def test_proj_picks_unique_max_v1z_config(self):
-        # Make config 0 the strict unique max of mean |V1_z| for a projection
-        # ROI by setting V1_z=1 at exactly config 0's four voxels.
-        v1 = np.zeros((8, 8, 8, 3))
-        for x, y, z in self._config_voxels(4, 4, 4)[0]:
-            v1[x, y, z, 2] = 1.0
-        mask = create_square_v4_mask((8, 8, 8), (4, 4, 4), v1, "proj")
-        # config 0 mean=1.0; configs 1,2 share two voxels (0.5); config 3 (0.25).
-        assert _true_coords(mask) == self._config_voxels(4, 4, 4)[0]
-
-    def test_assoc_uses_v1y_component(self):
-        # 'assoc' optimizes the Y component -- make config 2 the unique max of
-        # mean |V1_y| and assert config 2 (not config 0) is chosen.
-        v1 = np.zeros((8, 8, 8, 3))
-        for x, y, z in self._config_voxels(4, 4, 4)[2]:
-            v1[x, y, z, 1] = 1.0
-        mask = create_square_v4_mask((8, 8, 8), (4, 4, 4), v1, "assoc")
-        assert _true_coords(mask) == self._config_voxels(4, 4, 4)[2]
-
-    def test_tie_breaks_to_lower_index_config(self):
-        # Tie configs 0 and 3 (one unique voxel each): selection is strict '>'
-        # in list order, so the LOWER-index config 0 must win.
-        v1 = np.zeros((8, 8, 8, 3))
-        v1[5, 5, 4, 2] = 1.0  # unique to config 0 (cx+1, cy+1)
-        v1[3, 3, 4, 2] = 1.0  # unique to config 3 (cx-1, cy-1)
-        mask = create_square_v4_mask((8, 8, 8), (4, 4, 4), v1, "proj")
-        assert _true_coords(mask) == self._config_voxels(4, 4, 4)[0]
-
-    def test_falls_back_to_config0_when_v1_absent(self):
-        # No V1 -> documented default: centroid at bottom-left (config 0).
-        mask = create_square_v4_mask((8, 8, 8), (4, 4, 4), None, "proj")
-        assert _true_coords(mask) == self._config_voxels(4, 4, 4)[0]
-
-    def test_falls_back_to_config0_when_all_corners_out_of_bounds(self):
-        # In a 1^3 volume every configuration has <4 in-bounds voxels, so none
-        # qualifies and selection falls back to config 0; only its in-bounds
-        # voxel (0,0,0) is set. (Unreachable on real in-brain centroids -- this
-        # pins the conservative fallback.)
-        v1 = np.zeros((1, 1, 1, 3))
-        mask = create_square_v4_mask((1, 1, 1), (0, 0, 0), v1, "proj")
-        assert _true_coords(mask) == {(0, 0, 0)}
-        assert int(mask.sum()) == 1
+        mask = create_square_mask((8, 8, 8), (0, 4, 4), 4.0, self.VOX2)
+        assert _true_coords(mask) == {(x, y, 4) for x in (0, 1) for y in (3, 4, 5)}
 
 
 class TestFindMaskCentroid:
@@ -289,7 +264,7 @@ class TestAdaptiveRoiPairPlacement:
 
     def _adaptive(self, proj_c, assoc_c, v1, fa):
         return adaptive_roi_pair_placement(
-            proj_c, assoc_c, v1, fa, self.SHAPE, self.VOX, radius_mm=self.R
+            proj_c, assoc_c, v1, fa, self.SHAPE, self.VOX, size_mm=self.R
         )
 
     def test_finds_geometric_mean_optimum(self):
@@ -417,14 +392,14 @@ class TestEnvelopeSteersSearch:
 
         # search_x=3 cannot reach dx=+4 -> proj stays, no scoring pair.
         rp_narrow, _, _, _, combined_narrow = adaptive_roi_pair_placement(
-            proj_c, assoc_c, v1, fa, self.SHAPE, self.VOX, radius_mm=self.R, search_x=3
+            proj_c, assoc_c, v1, fa, self.SHAPE, self.VOX, size_mm=self.R, search_x=3
         )
         assert rp_narrow == (4, 6, 6)
         assert combined_narrow == -1.0
 
         # search_x=4 reaches it -> proj adapts, real combined score.
         rp_wide, _, _, _, combined_wide = adaptive_roi_pair_placement(
-            proj_c, assoc_c, v1, fa, self.SHAPE, self.VOX, radius_mm=self.R, search_x=4
+            proj_c, assoc_c, v1, fa, self.SHAPE, self.VOX, size_mm=self.R, search_x=4
         )
         assert rp_wide == (8, 6, 6)
         assert combined_wide > 0
@@ -445,7 +420,7 @@ class TestEnvelopeSteersSearch:
             fa,
             self.SHAPE,
             self.VOX,
-            radius_mm=self.R,
+            size_mm=self.R,
             search_z=2,
             max_z_drift=2,
         )
@@ -460,7 +435,7 @@ class TestEnvelopeSteersSearch:
             fa,
             self.SHAPE,
             self.VOX,
-            radius_mm=self.R,
+            size_mm=self.R,
             search_z=2,
             max_z_drift=1,
         )

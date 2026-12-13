@@ -28,8 +28,8 @@ canonical ROI-name set is a recorded follow-up, mirroring how
 ``processing/constants.py`` was created, repointing only the consumers it needed.
 
 A **token** is the machine name of an ROI configuration as it appears on disk:
-``rois`` (the default 2.5 mm sphere), ``squarev9``, ``squarev4``, ``sphere2``,
-``sphere3``, optionally suffixed ``_adaptive``. The default ``rois`` token maps to
+``rois`` (the default 2.5 mm sphere), ``sphere2``, ``sphere3``, ``square6``,
+``square4p5``, optionally suffixed ``_adaptive``. The default ``rois`` token maps to
 the bare ``rois`` directory and ``alps_results.csv``; every other token gets the
 ``rois_{token}`` / ``alps_results_{token}.csv`` form.
 """
@@ -96,14 +96,18 @@ REGISTRATION_DIR = "registration"
 _BRAIN_MASK_TEMPLATE = "{subject}_brain_mask.nii.gz"
 
 
-def shape_token(shape_type: str, sphere_radius: float | None) -> str:
+def shape_token(shape_type: str, size_mm: float) -> str:
     """
     Map an ROI geometry to its base on-disk token (before adaptive placement).
 
+    ``size_mm`` is the shape's one size: the sphere's radius or the square's
+    side length.
+
     The single home for *geometry -> token*, including the **default collapse**:
     the default 2.5 mm sphere is the bare ``rois`` token, every other sphere is
-    ``sphere{radius}`` (``3.0 -> sphere3``, ``3.5 -> sphere3p5``), and squares
-    pass through by type. Writers call this instead of hand-formatting the token,
+    ``sphere{radius}`` (``3.0 -> sphere3``, ``3.5 -> sphere3p5``), and a square
+    is ``square{length}`` with the same number formatting (``4.5 -> square4p5``,
+    ``6.0 -> square6``). Writers call this instead of hand-formatting the token,
     so the default sphere cannot bypass the collapse and land in
     ``rois_sphere2p5/``.
 
@@ -111,17 +115,24 @@ def shape_token(shape_type: str, sphere_radius: float | None) -> str:
     'rois'
     >>> shape_token("sphere", 3.0)
     'sphere3'
-    >>> shape_token("sphere", 2.0)
-    'sphere2'
-    >>> shape_token("squarev9", None)
-    'squarev9'
+    >>> shape_token("square", 4.5)
+    'square4p5'
+    >>> shape_token("square", 6.0)
+    'square6'
+
+    Raises
+    ------
+    ValueError
+        ``shape_type`` is not a known shape kind.
     """
-    if shape_type != "sphere":
-        return shape_type  # squarev9, squarev4
-    if sphere_radius == DEFAULT_SPHERE_RADIUS:
+    if shape_type not in ("sphere", "square"):
+        raise ValueError(f"Unknown ROI shape kind {shape_type!r}; expected 'sphere' or 'square'")
+    if shape_type == "sphere" and size_mm == DEFAULT_SPHERE_RADIUS:
         return DEFAULT_ROI_TOKEN
-    r_str = str(sphere_radius).replace(".", "p").rstrip("0").rstrip("p")
-    return f"sphere{r_str}"
+    # float() first: an integer size (a hand-written `10`) must format like 10.0,
+    # not lose its trailing zero to the strip below.
+    size_str = str(float(size_mm)).replace(".", "p").rstrip("0").rstrip("p")
+    return f"{shape_type}{size_str}"
 
 
 def roi_dir_name(token: str, adaptive: bool = False) -> str:
@@ -141,10 +152,10 @@ def roi_dir_name(token: str, adaptive: bool = False) -> str:
     'rois'
     >>> roi_dir_name("rois", adaptive=True)
     'rois_adaptive'
-    >>> roi_dir_name("squarev9")
-    'rois_squarev9'
-    >>> roi_dir_name("squarev9", adaptive=True)
-    'rois_squarev9_adaptive'
+    >>> roi_dir_name("square6")
+    'rois_square6'
+    >>> roi_dir_name("square6", adaptive=True)
+    'rois_square6_adaptive'
     """
     if adaptive:
         token = f"{token}_adaptive"
@@ -169,8 +180,8 @@ def parse_roi_dir(name: str) -> str | None:
     'rois'
     >>> parse_roi_dir("rois_adaptive")
     'rois_adaptive'
-    >>> parse_roi_dir("rois_squarev9_adaptive")
-    'squarev9_adaptive'
+    >>> parse_roi_dir("rois_square6_adaptive")
+    'square6_adaptive'
     >>> parse_roi_dir("registration") is None
     True
     """
@@ -193,10 +204,10 @@ def alps_csv_name(token: str, adaptive: bool = False) -> str:
 
     >>> alps_csv_name("rois")
     'alps_results.csv'
-    >>> alps_csv_name("squarev9")
-    'alps_results_squarev9.csv'
-    >>> alps_csv_name("squarev9", adaptive=True)
-    'alps_results_squarev9_adaptive.csv'
+    >>> alps_csv_name("square6")
+    'alps_results_square6.csv'
+    >>> alps_csv_name("square6", adaptive=True)
+    'alps_results_square6_adaptive.csv'
     """
     if adaptive:
         token = f"{token}_adaptive"
@@ -220,10 +231,10 @@ def alps_csv_names(tokens) -> list[str]:
 
     >>> alps_csv_names([])
     ['alps_results.csv']
-    >>> alps_csv_names(["squarev9"])
-    ['alps_results_squarev9.csv']
-    >>> alps_csv_names({"squarev9", "rois", "sphere2p5"})
-    ['alps_results.csv', 'alps_results_sphere2p5.csv', 'alps_results_squarev9.csv']
+    >>> alps_csv_names(["square6"])
+    ['alps_results_square6.csv']
+    >>> alps_csv_names({"square6", "rois", "sphere2p5"})
+    ['alps_results.csv', 'alps_results_sphere2p5.csv', 'alps_results_square6.csv']
     """
     if not tokens:
         return [alps_csv_name(DEFAULT_ROI_TOKEN)]
