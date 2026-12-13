@@ -29,7 +29,7 @@ def test_exactly_one_default_shape():
     assert sum(shape.default for shape in ROI_SHAPES) == 1
 
 
-def test_default_shape_is_sphere_3mm():
-    """The canonical default is the 3 mm sphere (behavior-preserving anchor)."""
+def test_default_shape_is_sphere_2p5mm():
+    """The canonical default is the 2.5 mm sphere (PRD 0025)."""
     default = next(shape for shape in ROI_SHAPES if shape.default)
-    assert default.geometry == {"type": "sphere", "radius": 3.0}
+    assert default.geometry == {"type": "sphere", "radius": 2.5}

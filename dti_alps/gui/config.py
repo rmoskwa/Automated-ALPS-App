@@ -67,8 +67,8 @@ class RoiShape:
 
 ROI_SHAPES = (
     RoiShape("sphere2", "Sphere 2.0mm", {"type": "sphere", "radius": 2.0}, False),
-    RoiShape("sphere2p5", "Sphere 2.5mm", {"type": "sphere", "radius": 2.5}, False),
-    RoiShape("sphere3", "Sphere 3.0mm", {"type": "sphere", "radius": 3.0}, True),
+    RoiShape("sphere2p5", "Sphere 2.5mm", {"type": "sphere", "radius": 2.5}, True),
+    RoiShape("sphere3", "Sphere 3.0mm", {"type": "sphere", "radius": 3.0}, False),
     RoiShape("squarev4", "Square 2x2", {"type": "squarev4"}, False),
     RoiShape("squarev9", "Square 3x3", {"type": "squarev9"}, False),
 )

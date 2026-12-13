@@ -85,14 +85,14 @@ class TestNamingRoundTrip:
 
 
 class TestShapeToken:
-    """geometry -> token, the single home including the default-3mm collapse."""
+    """geometry -> token, the single home including the default-2.5mm collapse."""
 
     def test_default_sphere_collapses_to_the_bare_rois_token(self):
-        assert shape_token("sphere", 3.0) == DEFAULT_ROI_TOKEN
+        assert shape_token("sphere", 2.5) == DEFAULT_ROI_TOKEN
 
     @pytest.mark.parametrize(
         ("radius", "expected"),
-        [(2.0, "sphere2"), (2.5, "sphere2p5"), (3.5, "sphere3p5"), (4.0, "sphere4")],
+        [(2.0, "sphere2"), (3.0, "sphere3"), (3.5, "sphere3p5"), (6.0, "sphere6")],
     )
     def test_non_default_sphere_gets_explicit_token(self, radius, expected):
         assert shape_token("sphere", radius) == expected

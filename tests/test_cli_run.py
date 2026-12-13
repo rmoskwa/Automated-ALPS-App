@@ -248,7 +248,20 @@ class TestRoiFlags:
         ]
 
     def test_no_shape_flag_leaves_the_default(self):
-        assert run_verb.build_config(_args()).roi_shapes == BatchConfig().roi_shapes
+        assert run_verb.build_config(_args()).roi_shapes == [{"type": "sphere", "radius": 2.5}]
+
+    def test_sphere_accepts_the_six_mm_upper_bound(self):
+        config = run_verb.build_config(_args(sphere="6.0"))
+
+        assert config.roi_shapes == [{"type": "sphere", "radius": 6.0}]
+
+    @pytest.mark.parametrize("radius", ["0.5", "6.5"])
+    def test_sphere_outside_the_range_is_rejected_with_the_range_stated(self, radius, capsys):
+        with pytest.raises(SystemExit) as exc:
+            _args(sphere=radius)
+
+        assert exc.value.code == EXIT_USAGE
+        assert "between 1.0 and 6.0 mm" in capsys.readouterr().err
 
     def test_roi_method_is_tri_state(self):
         """Three values, spelled identically by both verbs."""

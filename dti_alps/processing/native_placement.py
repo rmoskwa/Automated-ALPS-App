@@ -253,7 +253,7 @@ def place_rois_in_native(
                 fa_data,
                 ref_shape,
                 voxel_size,
-                radius_mm=sphere_radius or 3.0,
+                radius_mm=sphere_radius or results_layout.DEFAULT_SPHERE_RADIUS,
                 search_x=search.search_x,
                 search_y=search.search_y,
                 search_z=search.search_z,

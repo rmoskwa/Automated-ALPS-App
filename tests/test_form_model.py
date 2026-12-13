@@ -116,9 +116,9 @@ class TestBuildBatchState:
         assert cfg.readout_time == 0.05
 
     def test_roi_shapes_default_when_nothing_selected(self):
-        """No shape checkbox on -> defaults to sphere 3 mm."""
+        """No shape checkbox on -> defaults to sphere 2.5 mm."""
         cfg = build_batch_state(FormState(roi_shape_flags={}), []).config
-        assert cfg.roi_shapes == [{"type": "sphere", "radius": 3.0}]
+        assert cfg.roi_shapes == [{"type": "sphere", "radius": 2.5}]
 
     def test_roi_shapes_multiple_selected_preserve_order(self):
         """Selected checkboxes map to shape dicts in checkbox order."""

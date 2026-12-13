@@ -138,9 +138,9 @@ class PipelineState:
 
     # Stage 8: ROI placement parameters
     # ROI shapes to create - list of dicts with 'type' and optional 'radius'
-    # e.g., [{'type': 'sphere', 'radius': 3.0}, {'type': 'squarev9'}]
+    # e.g., [{'type': 'sphere', 'radius': 2.5}, {'type': 'squarev9'}]
     roi_shapes: list[dict[str, Any]] = field(
-        default_factory=lambda: [{"type": "sphere", "radius": 3.0}]
+        default_factory=lambda: [{"type": "sphere", "radius": results_layout.DEFAULT_SPHERE_RADIUS}]
     )
     # FA threshold for filtering CSF voxels from ROIs
     fa_threshold: float = FA_THRESHOLD
@@ -272,7 +272,7 @@ class BatchConfig:
     # ROI placement parameters
     # ROI shapes to create - list of dicts with 'type' and optional 'radius'
     roi_shapes: list[dict[str, Any]] = field(
-        default_factory=lambda: [{"type": "sphere", "radius": 3.0}]
+        default_factory=lambda: [{"type": "sphere", "radius": results_layout.DEFAULT_SPHERE_RADIUS}]
     )
     fa_threshold: float = FA_THRESHOLD  # FA threshold for filtering CSF voxels
     alps_method: str = DEFAULT_ALPS_METHOD  # ALPS-LAB, ALPS-PAS, or Both

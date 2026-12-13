@@ -433,10 +433,11 @@ class FSLRegistration:
 
         log("Transforming ROI masks to native space...")
 
-        # Get ROI shapes from state (default to sphere 3mm if not set)
-        roi_shapes = getattr(state, "roi_shapes", [{"type": "sphere", "radius": 3.0}])
+        # Get ROI shapes from state (the default sphere if not set)
+        default_radius = results_layout.DEFAULT_SPHERE_RADIUS
+        roi_shapes = getattr(state, "roi_shapes", None)
         if not roi_shapes:
-            roi_shapes = [{"type": "sphere", "radius": 3.0}]
+            roi_shapes = [{"type": "sphere", "radius": default_radius}]
 
         # Determine which placement modes to run
         adaptive_modes = placement_modes(state.adaptive_roi_placement)
@@ -446,9 +447,11 @@ class FSLRegistration:
         for do_adaptive in adaptive_modes:
             for shape_config in roi_shapes:
                 shape_type = shape_config.get("type", "sphere")
-                sphere_radius = shape_config.get("radius", 3.0) if shape_type == "sphere" else None
+                sphere_radius = (
+                    shape_config.get("radius", default_radius) if shape_type == "sphere" else None
+                )
 
-                # The on-disk token (with the default-3mm-sphere -> `rois` collapse)
+                # The on-disk token (with the default-sphere -> `rois` collapse)
                 # is owned by results_layout; the _adaptive suffix is added here.
                 shape_name = results_layout.shape_token(shape_type, sphere_radius)
                 dir_name = results_layout.roi_dir_name(shape_name, adaptive=do_adaptive)

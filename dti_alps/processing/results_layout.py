@@ -28,7 +28,7 @@ canonical ROI-name set is a recorded follow-up, mirroring how
 ``processing/constants.py`` was created, repointing only the consumers it needed.
 
 A **token** is the machine name of an ROI configuration as it appears on disk:
-``rois`` (the default 3.0 mm sphere), ``squarev9``, ``squarev4``, ``sphere2p5``,
+``rois`` (the default 2.5 mm sphere), ``squarev9``, ``squarev4``, ``sphere2``,
 ``sphere3``, optionally suffixed ``_adaptive``. The default ``rois`` token maps to
 the bare ``rois`` directory and ``alps_results.csv``; every other token gets the
 ``rois_{token}`` / ``alps_results_{token}.csv`` form.
@@ -70,7 +70,7 @@ _ROI_DIR_PREFIX = "rois_"
 
 # The default sphere radius (mm). A sphere of this radius is *the* default ROI
 # and collapses to the bare ``rois`` token (see :func:`shape_token`).
-DEFAULT_SPHERE_RADIUS = 3.0
+DEFAULT_SPHERE_RADIUS = 2.5
 
 # --- ROI-mask identity ------------------------------------------------------
 # The four canonical ROI-mask names (projection/association x left/right). The
@@ -101,16 +101,16 @@ def shape_token(shape_type: str, sphere_radius: float | None) -> str:
     Map an ROI geometry to its base on-disk token (before adaptive placement).
 
     The single home for *geometry -> token*, including the **default collapse**:
-    the default 3.0 mm sphere is the bare ``rois`` token, every other sphere is
-    ``sphere{radius}`` (``2.5 -> sphere2p5``, ``2.0 -> sphere2``), and squares
+    the default 2.5 mm sphere is the bare ``rois`` token, every other sphere is
+    ``sphere{radius}`` (``3.0 -> sphere3``, ``3.5 -> sphere3p5``), and squares
     pass through by type. Writers call this instead of hand-formatting the token,
-    so the default 3.0 mm sphere cannot bypass the collapse and land in
-    ``rois_sphere3/`` (the bug this replaced).
+    so the default sphere cannot bypass the collapse and land in
+    ``rois_sphere2p5/``.
 
-    >>> shape_token("sphere", 3.0)
-    'rois'
     >>> shape_token("sphere", 2.5)
-    'sphere2p5'
+    'rois'
+    >>> shape_token("sphere", 3.0)
+    'sphere3'
     >>> shape_token("sphere", 2.0)
     'sphere2'
     >>> shape_token("squarev9", None)

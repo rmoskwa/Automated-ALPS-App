@@ -69,14 +69,14 @@ The artifact the engine writes and the viewer/reports read. Owned by
 `processing/results_layout.py`.
 
 - **ROI type / token** — the machine name of an ROI configuration as it appears on
-  disk: `rois` (the default 3.0 mm sphere), `squarev9`, `squarev4`, `sphere2p5`,
+  disk: `rois` (the default 2.5 mm sphere), `squarev9`, `squarev4`, `sphere3`,
   optionally suffixed `_adaptive`. The engine speaks **tokens**; the GUI maps a token
-  to a **display name** (`"Square 3x3"`, `"Sphere 2.5mm (r)"`) for the user.
+  to a **display name** (`"Square 3x3"`, `"Sphere 2.5mm (a)"`) for the user.
 - **Geometry → token** — `shape_token(shape_type, sphere_radius)` is the single home
   for turning an ROI *geometry* into its base token, including the **default
-  collapse**: the default 3.0 mm sphere is the bare `rois` token, every other sphere is
-  `sphere{radius}` (`2.5 → sphere2p5`), squares pass through by type. Every writer
-  calls it, so the default sphere cannot land in `rois_sphere3/`.
+  collapse**: the default 2.5 mm sphere is the bare `rois` token, every other sphere is
+  `sphere{radius}` (`3.0 → sphere3`), squares pass through by type. Every writer
+  calls it, so the default sphere cannot land in `rois_sphere2p5/`.
 - **ROI directory** — `rois/` for the default, `rois_{token}/` otherwise
   (`{token}_adaptive` when adaptive; the adaptive default is `rois_adaptive/`, not
   `rois_rois_adaptive/`). Built by `roi_dir_name`, parsed by `parse_roi_dir`.

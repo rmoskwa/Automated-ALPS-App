@@ -49,7 +49,7 @@ class ROIShape:
         """The base on-disk token for folder/file naming.
 
         Delegates to ``results_layout.shape_token`` (the single geometry->token
-        home), so the default 3.0 mm sphere collapses to ``rois`` exactly as the
+        home), so the default sphere collapses to ``rois`` exactly as the
         pipeline's writer does — the two cannot drift.
         """
         return results_layout.shape_token(self.shape_type, self.sphere_radius)

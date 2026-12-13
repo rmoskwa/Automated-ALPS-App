@@ -10,8 +10,13 @@ import pytest
 from dti_alps.processing.constants import (
     DEFAULT_ROI_METHOD,
     ROI_METHOD_OPTIONS,
+    ROI_SPHERE_RADIUS_RANGE,
     placement_modes,
 )
+
+
+def test_sphere_radius_range_is_one_to_six_mm():
+    assert ROI_SPHERE_RADIUS_RANGE == (1.0, 6.0)
 
 
 class TestPlacementModes:

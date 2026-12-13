@@ -124,6 +124,16 @@ class TestValidators:
         cli_main.main(["reanalyze", "/out", "--sphere", "2,3,4"])
         assert calls["reanalyze"].sphere == [2.0, 3.0, 4.0]
 
+    def test_sphere_accepts_the_six_mm_upper_bound(self, calls):
+        cli_main.main(["reanalyze", "/out", "--sphere", "6.0"])
+        assert calls["reanalyze"].sphere == [6.0]
+
+    def test_sphere_just_above_the_range_states_the_range(self, capsys):
+        with pytest.raises(SystemExit) as exc:
+            cli_main.main(["reanalyze", "/out", "--sphere", "6.5"])
+        assert exc.value.code == cli_main.EXIT_USAGE
+        assert "between 1.0 and 6.0 mm" in capsys.readouterr().err
+
 
 class TestExitCodes:
     """The verb's return value becomes the process exit code."""
@@ -132,7 +142,16 @@ class TestExitCodes:
         monkeypatch.setattr(report, "execute", lambda args: 7)
         assert cli_main.main(["report", "/out"]) == 7
 
-    def test_reanalyze_with_no_shape_returns_failure(self, capsys):
-        """No ROI shape named is a user error the verb reports, not a crash."""
-        assert cli_main.main(["reanalyze", "/out"]) == 1
-        assert "At least one ROI shape" in capsys.readouterr().out
+    def test_reanalyze_with_no_shape_runs_the_default_sphere(self, monkeypatch):
+        """No shape flag means the default 2.5 mm sphere, as on ``run``."""
+        from dti_alps.processing import reanalysis
+
+        shapes = []
+        monkeypatch.setattr(
+            reanalysis, "run_reanalysis", lambda **kwargs: shapes.append(kwargs["roi_shape"])
+        )
+
+        assert cli_main.main(["reanalyze", "/out"]) == 0
+        assert [(s.shape_type, s.sphere_radius, s.name) for s in shapes] == [
+            ("sphere", 2.5, "rois")
+        ]

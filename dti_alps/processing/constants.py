@@ -81,7 +81,7 @@ def placement_modes(roi_method: str) -> tuple[bool, ...]:
 
 
 # ROI sphere radius validation range (mm)
-ROI_SPHERE_RADIUS_RANGE = (1.0, 4.0)
+ROI_SPHERE_RADIUS_RANGE = (1.0, 6.0)
 
 # MRtrix3 tensor volume indices
 # dwi2tensor outputs: D11, D22, D33, D12, D13, D23

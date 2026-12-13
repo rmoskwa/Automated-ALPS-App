@@ -336,7 +336,7 @@ def adaptive_roi_pair_placement(
     fa_data: np.ndarray,
     shape: tuple[int, int, int],
     voxel_size: tuple[float, float, float],
-    radius_mm: float = 3.0,
+    radius_mm: float,
     search_x: int = 3,
     search_y: int = 1,
     search_z: int = 2,

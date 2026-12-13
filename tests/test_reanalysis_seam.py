@@ -264,6 +264,18 @@ def test_unknown_roi_method_raises_before_touching_a_subject(tmp_path, monkeypat
     assert calls == []
 
 
+# --- Shape naming follows the default collapse -------------------------------
+
+
+def test_default_sphere_names_the_bare_rois_token():
+    """The 2.5 mm default lands in ``rois/`` / ``alps_results.csv``."""
+    assert ROIShape(shape_type="sphere", sphere_radius=2.5).name == "rois"
+
+
+def test_three_mm_sphere_gets_an_explicit_token():
+    assert ROIShape(shape_type="sphere", sphere_radius=3.0).name == "sphere3"
+
+
 # --- CLI flags: parse, validation, defaults ---------------------------------
 
 

@@ -442,14 +442,14 @@ class TestRenderBounds:
 # --------------------------------------------------------------------------- #
 class TestRoiDisplayName:
     def test_known_tokens(self):
-        assert roi_display_name("rois") == "Sphere 3.0mm"
-        assert roi_display_name("sphere2p5") == "Sphere 2.5mm"
+        assert roi_display_name("rois") == "Sphere 2.5mm"
+        assert roi_display_name("sphere3") == "Sphere 3.0mm"
         assert roi_display_name("squarev9") == "Square 3x3"
         assert roi_display_name("squarev4") == "Square 2x2"
 
     def test_adaptive_suffix(self):
         assert roi_display_name("squarev9_adaptive") == "Square 3x3 (a)"
-        assert roi_display_name("rois_adaptive") == "Sphere 3.0mm (a)"
+        assert roi_display_name("rois_adaptive") == "Sphere 2.5mm (a)"
 
 
 # --------------------------------------------------------------------------- #
@@ -519,7 +519,7 @@ class TestLoadSessionBasic:
         result = ViewerModel().load_session(tmp_path)
 
         assert isinstance(result, SessionView)
-        assert result.roi_options == [("rois", "Sphere 3.0mm")]
+        assert result.roi_options == [("rois", "Sphere 2.5mm")]
         assert result.method == "ALPS-LAB"
         assert [s.subject_id for s in result.subjects] == ["sub-01", "sub-02"]
 
@@ -571,7 +571,7 @@ class TestLoadSessionBasic:
         result = ViewerModel().load_session(tmp_path)
 
         assert result.roi_options == [
-            ("rois", "Sphere 3.0mm"),
+            ("rois", "Sphere 2.5mm"),
             ("squarev9", "Square 3x3"),
         ]
 

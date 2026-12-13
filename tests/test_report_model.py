@@ -111,7 +111,7 @@ class TestLoadFolder:
 
         assert isinstance(result, FolderScan)
         assert result.folder == tmp_path
-        assert result.shapes == [("rois", "Sphere 3.0mm"), ("squarev9", "Square 3x3")]
+        assert result.shapes == [("rois", "Sphere 2.5mm"), ("squarev9", "Square 3x3")]
 
     def test_folder_missing(self, tmp_path):
         missing = tmp_path / "nope"
@@ -376,6 +376,6 @@ class TestBuildView:
     def test_empty_subjects_is_a_headered_but_rowless_view(self):
         view = build_quality_report_view("rois", [])
         assert isinstance(view, QualityReportView)
-        assert view.shape_label == "Sphere 3.0mm"
+        assert view.shape_label == "Sphere 2.5mm"
         assert view.metric_groups == _GROUPS
         assert view.rows == ()

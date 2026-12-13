@@ -46,7 +46,7 @@ _MIN_WL_WIDTH = 1e-6
 def roi_display_name(token: str) -> str:
     """Convert an ROI token to its human-readable display name.
 
-    ``rois`` -> ``Sphere 3.0mm``; ``sphere2p5`` -> ``Sphere 2.5mm``;
+    ``rois`` -> ``Sphere 2.5mm`` (the default sphere); ``sphere3`` -> ``Sphere 3.0mm``;
     ``squarev9`` -> ``Square 3x3``; ``squarev4`` -> ``Square 2x2``. A
     ``_adaptive`` suffix becomes a trailing `` (a)``.
     """
@@ -55,9 +55,9 @@ def roi_display_name(token: str) -> str:
     adaptive_suffix = " (a)" if is_adaptive else ""
 
     if base_type == "rois":
-        return f"Sphere 3.0mm{adaptive_suffix}"
+        return f"Sphere {results_layout.DEFAULT_SPHERE_RADIUS:.1f}mm{adaptive_suffix}"
     elif base_type.startswith("sphere"):
-        # e.g. "sphere2p5" -> "Sphere 2.5mm", "sphere2" -> "Sphere 2.0mm"
+        # e.g. "sphere3p5" -> "Sphere 3.5mm", "sphere2" -> "Sphere 2.0mm"
         radius_str = base_type[6:].replace("p", ".")
         radius = float(radius_str)
         return f"Sphere {radius:.1f}mm{adaptive_suffix}"

@@ -187,7 +187,7 @@ def _collect_cli_options(stage_options: dict[str, OptionState]) -> dict:
 def _collect_roi_shapes(flags: dict[str, bool]) -> list[dict]:
     """
     Map selected ROI-shape checkboxes to shape dicts, defaulting to the catalog's
-    default shape (3 mm sphere).
+    default shape (2.5 mm sphere).
 
     Preserves the checkbox iteration order and the "nothing selected -> default
     shape" fallback of ``_collect_roi_shapes``. Geometry and the default both come
