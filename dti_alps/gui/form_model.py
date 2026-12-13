@@ -16,7 +16,8 @@ frozen dataclasses. The symmetry with them is at the *seam* level (toolkit-free
 presentation logic the adapter delegates to), not the *shape* level: the form
 lives in the widgets, so the model is a snapshot-at-decision-time, not a second
 source of truth. It imports only ``processing`` types, ``processing.validators``,
-``processing.constants``, and ``dataclasses`` — never ``tkinter`` or ``PySide6``.
+``processing.constants``, ``processing.results_layout`` and ``dataclasses`` — never
+``tkinter`` or ``PySide6``.
 """
 
 from collections.abc import Sequence
@@ -29,12 +30,13 @@ from ..processing.constants import (
     DEFAULT_ROI_METHOD,
     DEFAULT_RPE_SCHEME,
     FA_THRESHOLD,
+    ROI_SHAPE_SIZES,
     AdaptiveSearchConfig,
 )
 from ..processing.discovery import SubjectFiles, subjects_missing_reverse_pe
+from ..processing.results_layout import DEFAULT_SPHERE_RADIUS
 from ..processing.state import BatchConfig, BatchState, OutputConfig
 from ..processing.validators import is_readout_valid, resolve_readout_time
-from .config import ROI_SHAPES
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,40 @@ class OptionState:
     enabled: bool
     value: str = ""
     type: str = "value"
+
+
+@dataclass(frozen=True)
+class RoiShape:
+    """
+    One entry of the ROI shapes list (PRD 0025): a kind plus a size in mm.
+
+    ``size_mm`` is the kind's one size — a sphere's radius, a square's side
+    length. The editor's draft and every list row are the same value type, so
+    "is the draft already in the list" is plain equality.
+    """
+
+    kind: str  # a key of ROI_SHAPE_SIZES: "sphere" or "square"
+    size_mm: float
+
+    @property
+    def geometry(self) -> dict[str, str | float]:
+        """The engine contract value carried in ``BatchConfig.roi_shapes``."""
+        size_key = ROI_SHAPE_SIZES[self.kind][0]
+        return {"type": self.kind, size_key: self.size_mm}
+
+    @property
+    def label(self) -> str:
+        """The row text, worded like the viewer: ``Sphere 2.5mm``, ``Square 6.0mm``."""
+        return f"{self.kind.capitalize()} {self.size_mm:.1f}mm"
+
+
+# What the ROI shapes list holds on an untouched form: the literature-standard
+# 2.5 mm radius sphere.
+DEFAULT_ROI_SHAPES: tuple[RoiShape, ...] = (RoiShape("sphere", DEFAULT_SPHERE_RADIUS),)
+
+# The size the shape editor shows when a kind is chosen. The square starts at
+# 6.0 mm: a 3x3 block that is genuinely 6 mm across on 2 mm voxels.
+ROI_EDITOR_START_SIZES: dict[str, float] = {"sphere": DEFAULT_SPHERE_RADIUS, "square": 6.0}
 
 
 @dataclass(frozen=True)
@@ -73,6 +109,7 @@ class Readiness:
     synb0_dir_valid: bool
     tools_available: bool = True
     reverse_pe_available: bool = True
+    has_roi_shapes: bool = True
 
 
 # Semantic navigation targets for a blocker row — the on-disk page ids the Qt
@@ -81,6 +118,7 @@ class Readiness:
 # adapter maps each token to the matching ``_show_*`` call.
 NAV_DATA_INPUT = "data"
 NAV_SYNB0 = "synb0"
+NAV_ROI = "roi"
 NAV_OUTPUT_SETUP = "output_setup"
 # The one blocker no page can fix: a missing external tool is an install
 # problem, not a form field. The adapter renders this row as plain text rather
@@ -110,8 +148,8 @@ class FormState:
 
     Holds *raw widget values* — e.g. ``readout_auto`` + ``readout_raw`` rather
     than a resolved float, and ``synb0_output_dir_raw`` rather than a
-    ``None``-ed path. All interpretation (resolving readout time, defaulting the
-    ROI shapes, coercing/skipping CLI values, emptying the synB0/staging dirs to
+    ``None``-ed path. All interpretation (resolving readout time, mapping the
+    ROI shapes list to geometry, coercing/skipping CLI values, emptying the synB0/staging dirs to
     ``None``) happens inside :func:`build_batch_state`, the one tested place. The
     adapter's only job is a mechanical widget-value read; the defaults here just
     ease fixture construction — the adapter always sets every field explicitly.
@@ -141,19 +179,12 @@ class FormState:
     output_dir: str = ""
     staging_enabled: bool = False
     staging_dir_raw: str = ""
-    # Checkbox booleans keyed by shape token: sphere2, sphere2p5, sphere3.
-    roi_shape_flags: dict[str, bool] = field(default_factory=dict)
+    # The ROI shapes list, in insertion order — the order the run processes.
+    roi_shapes: tuple[RoiShape, ...] = DEFAULT_ROI_SHAPES
     # Output-retention booleans keyed by artifact (denoised_dwi, tensor, ...).
     output_flags: dict[str, bool] = field(default_factory=dict)
     # stage -> option name -> OptionState.
     cli_options: dict[str, dict[str, OptionState]] = field(default_factory=dict)
-
-
-# Token -> geometry lookup and the empty-selection fallback, both derived from
-# the ROI shape catalog (config.ROI_SHAPES, PRD 0015) so the selectable set, its
-# geometry, and its default live in exactly one place.
-_ROI_GEOMETRY_BY_TOKEN: dict[str, dict] = {shape.token: shape.geometry for shape in ROI_SHAPES}
-_DEFAULT_ROI_GEOMETRY: dict = next(shape.geometry for shape in ROI_SHAPES if shape.default)
 
 
 def _collect_cli_options(stage_options: dict[str, OptionState]) -> dict:
@@ -181,21 +212,6 @@ def _collect_cli_options(stage_options: dict[str, OptionState]) -> dict:
                 else:
                     options[option_name] = value
     return options
-
-
-def _collect_roi_shapes(flags: dict[str, bool]) -> list[dict]:
-    """
-    Map selected ROI-shape checkboxes to shape dicts, defaulting to the catalog's
-    default shape (2.5 mm sphere).
-
-    Preserves the checkbox iteration order and the "nothing selected -> default
-    shape" fallback of ``_collect_roi_shapes``. Geometry and the default both come
-    from the ROI shape catalog (PRD 0015).
-    """
-    shapes = [_ROI_GEOMETRY_BY_TOKEN[key] for key, on in flags.items() if on]
-    if not shapes:
-        shapes.append(_DEFAULT_ROI_GEOMETRY)
-    return shapes
 
 
 def collect_output_config(flags: dict[str, bool]) -> OutputConfig:
@@ -229,11 +245,11 @@ def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> Ba
     """
     Assemble a ``BatchState`` from a form snapshot and the subject list.
 
-    Byte-for-byte equivalent to the former
-    ``_collect_batch_state``/``_collect_output_config``/``_collect_roi_shapes``/
-    ``_collect_cli_options`` chain: it reuses ``resolve_readout_time`` unchanged,
-    empties the synB0/staging dirs to ``None`` when blank, and applies the CLI /
-    ROI-shape / output-flag rules through the helpers above.
+    Reuses ``resolve_readout_time`` unchanged, empties the synB0/staging dirs to
+    ``None`` when blank, and applies the CLI / output-flag rules through the
+    helpers above. The ROI shapes list maps to geometry dicts in list order, with
+    no fallback: an empty list builds an empty ``roi_shapes`` (and is a Run
+    blocker, see :func:`compute_readiness`).
     """
     readout_time = resolve_readout_time(
         form_state.readout_auto,
@@ -259,7 +275,7 @@ def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> Ba
         synb0_eddy_options=_collect_cli_options(cli.get("synb0_eddy", {})),
         flirt_options=_collect_cli_options(cli.get("flirt", {})),
         fnirt_options=_collect_cli_options(cli.get("fnirt", {})),
-        roi_shapes=_collect_roi_shapes(form_state.roi_shape_flags),
+        roi_shapes=[shape.geometry for shape in form_state.roi_shapes],
         fa_threshold=form_state.fa_threshold,
         alps_method=form_state.alps_method,
         adaptive_roi_placement=form_state.adaptive_roi_placement,
@@ -303,6 +319,9 @@ def compute_readiness(
     passed *in* rather than looked up here — this module stays pure, so the PATH
     probe (and its caching) belongs to the adapter. The empty default means every
     existing caller keeps today's behaviour.
+
+    ``has_roi_shapes`` is the eighth: the ROI shapes list is not empty. There is
+    no default-shape fallback (PRD 0025), so an emptied list blocks Run.
     """
     has_subjects = len(subjects) > 0
     all_subjects_valid = all(s.is_valid for s in subjects) if has_subjects else False
@@ -313,6 +332,7 @@ def compute_readiness(
     reverse_pe_available = not subjects_missing_reverse_pe(
         subjects, form_state.rpe_scheme, form_state.use_synb0
     )
+    has_roi_shapes = len(form_state.roi_shapes) > 0
 
     can_run = (
         has_subjects
@@ -322,6 +342,7 @@ def compute_readiness(
         and synb0_dir_valid
         and tools_available
         and reverse_pe_available
+        and has_roi_shapes
     )
 
     return Readiness(
@@ -333,6 +354,7 @@ def compute_readiness(
         synb0_dir_valid=synb0_dir_valid,
         tools_available=tools_available,
         reverse_pe_available=reverse_pe_available,
+        has_roi_shapes=has_roi_shapes,
     )
 
 
@@ -345,7 +367,7 @@ def compute_blockers(
     The outstanding requirements to run, as ordered, clickable to-do rows.
 
     One :class:`Blocker` per unmet condition, in nav-flow order (Data Input
-    items, then synB0, then Output Setup, then the environment); an empty list
+    items, then synB0, then ROI Placement, then Output Setup, then the environment); an empty list
     means :attr:`Readiness.can_run` is ``True``. This is the strip's *only*
     wording home — the Qt adapter renders the rows and routes clicks by
     ``target`` but supplies no text.
@@ -384,6 +406,9 @@ def compute_blockers(
 
     if form_state.use_synb0 and not form_state.synb0_output_dir_raw:
         blockers.append(Blocker("synB0 output folder not set", NAV_SYNB0))
+
+    if not form_state.roi_shapes:
+        blockers.append(Blocker("Add at least one ROI shape", NAV_ROI))
 
     if not form_state.output_dir:
         blockers.append(Blocker("Output folder not set", NAV_OUTPUT_SETUP))

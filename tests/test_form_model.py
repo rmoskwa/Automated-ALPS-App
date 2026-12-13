@@ -12,11 +12,13 @@ from dti_alps.gui.form_model import (
     NAV_DATA_INPUT,
     NAV_NONE,
     NAV_OUTPUT_SETUP,
+    NAV_ROI,
     NAV_SYNB0,
     Blocker,
     FormState,
     OptionState,
     Readiness,
+    RoiShape,
     build_batch_state,
     compute_blockers,
     compute_readiness,
@@ -79,7 +81,7 @@ class TestBuildBatchState:
             output_dir="/out",
             staging_enabled=True,
             staging_dir_raw="/scratch",
-            roi_shape_flags={"sphere3": True},
+            roi_shapes=(RoiShape("sphere", 3.0),),
         )
         subjects = [_valid_subject("a"), _valid_subject("b")]
 
@@ -115,25 +117,33 @@ class TestBuildBatchState:
         cfg = build_batch_state(form, []).config
         assert cfg.readout_time == 0.05
 
-    def test_roi_shapes_default_when_nothing_selected(self):
-        """No shape checkbox on -> defaults to sphere 2.5 mm."""
-        cfg = build_batch_state(FormState(roi_shape_flags={}), []).config
+    def test_untouched_form_runs_the_default_2p5mm_sphere(self):
+        """The ROI shapes list starts with Sphere 2.5 mm."""
+        cfg = build_batch_state(FormState(), []).config
         assert cfg.roi_shapes == [{"type": "sphere", "radius": 2.5}]
 
-    def test_roi_shapes_multiple_selected_preserve_order(self):
-        """Selected checkboxes map to shape dicts in checkbox order."""
+    def test_roi_shapes_list_maps_to_geometry_in_list_order(self):
+        """Kinds and sizes mix freely; the run processes them in insertion order."""
         form = FormState(
-            roi_shape_flags={
-                "sphere2": True,
-                "sphere2p5": False,
-                "sphere3": True,
-            }
+            roi_shapes=(
+                RoiShape("square", 6.0),
+                RoiShape("sphere", 3.0),
+                RoiShape("square", 4.5),
+                RoiShape("sphere", 1.5),
+            )
         )
         cfg = build_batch_state(form, []).config
         assert cfg.roi_shapes == [
-            {"type": "sphere", "radius": 2.0},
+            {"type": "square", "length": 6.0},
             {"type": "sphere", "radius": 3.0},
+            {"type": "square", "length": 4.5},
+            {"type": "sphere", "radius": 1.5},
         ]
+
+    def test_empty_roi_shapes_list_is_not_silently_defaulted(self):
+        """The "nothing selected" fallback is gone: an empty list stays empty."""
+        cfg = build_batch_state(FormState(roi_shapes=()), []).config
+        assert cfg.roi_shapes == []
 
     def test_adaptive_search_maps_five_ints_to_envelope(self):
         """The five FormState scalars assemble into BatchConfig.adaptive_search."""
@@ -252,6 +262,12 @@ class TestComputeReadiness:
             synb0_dir_valid=True,
         )
 
+    def test_empty_roi_shapes_list_blocks_run(self):
+        form = FormState(output_dir="/out", readout_auto=True, roi_shapes=())
+        r = compute_readiness(form, [_valid_subject()])
+        assert r.can_run is False
+        assert r.has_roi_shapes is False
+
     def test_pair_scheme_without_reverse_pe_blocks(self):
         form = FormState(output_dir="/out", readout_auto=True, rpe_scheme="pair")
         r = compute_readiness(form, [_valid_subject()])
@@ -364,6 +380,24 @@ class TestComputeBlockers:
         form = FormState(output_dir="", readout_auto=True)
         blockers = compute_blockers(form, [_valid_subject()])
         assert blockers == [Blocker("Output folder not set", NAV_OUTPUT_SETUP)]
+
+    def test_empty_roi_shapes_list_names_the_fix(self):
+        form = FormState(output_dir="/out", readout_auto=True, roi_shapes=())
+        blockers = compute_blockers(form, [_valid_subject()])
+        assert blockers == [Blocker("Add at least one ROI shape", NAV_ROI)]
+
+    def test_roi_shapes_blocker_sits_between_synb0_and_output_setup(self):
+        form = FormState(use_synb0=True, roi_shapes=())
+        assert compute_blockers(form, [_valid_subject()]) == [
+            Blocker("synB0 output folder not set", NAV_SYNB0),
+            Blocker("Add at least one ROI shape", NAV_ROI),
+            Blocker("Output folder not set", NAV_OUTPUT_SETUP),
+        ]
+
+    def test_empty_roi_shapes_blockers_agree_with_readiness(self):
+        form = FormState(output_dir="/out", readout_auto=True, roi_shapes=())
+        subjects = [_valid_subject()]
+        assert (compute_blockers(form, subjects) == []) is compute_readiness(form, subjects).can_run
 
     def test_synb0_dir_row_only_in_synb0_mode(self):
         form = FormState(output_dir="/out", use_synb0=True, synb0_output_dir_raw="")
@@ -537,7 +571,7 @@ class TestGuiToProtocolConvergence:
             output_dir="/home/someone/out",
             staging_enabled=True,
             staging_dir_raw="/fast/local",
-            roi_shape_flags={"sphere2p5": True, "sphere3": True},
+            roi_shapes=(RoiShape("sphere", 2.5), RoiShape("square", 6.0)),
             output_flags={"denoised_dwi": False, "tensor": False, "log_file": False},
             cli_options={
                 "dwidenoise": {"-nthreads": OptionState(True, "8", "int")},
@@ -585,25 +619,42 @@ class TestGuiToProtocolConvergence:
         assert "/data/synb0/OUTPUTS" in text
 
 
+class TestRoiShapeLabel:
+    """A list row is worded like the viewer's shape dropdown."""
+
+    def test_labels_carry_kind_and_one_decimal_size(self):
+        assert RoiShape("sphere", 2.5).label == "Sphere 2.5mm"
+        assert RoiShape("square", 6.0).label == "Square 6.0mm"
+
+    def test_labels_agree_with_the_viewer_for_the_token_the_run_writes(self):
+        from dti_alps.gui.viewer_model import roi_display_name
+        from dti_alps.processing.results_layout import shape_token
+
+        for shape in (
+            RoiShape("sphere", 2.5),
+            RoiShape("sphere", 1.0),
+            RoiShape("sphere", 6.0),
+            RoiShape("square", 2.0),
+            RoiShape("square", 4.5),
+            RoiShape("square", 10.0),
+        ):
+            assert roi_display_name(shape_token(shape.kind, shape.size_mm)) == shape.label
+
+
 class TestRoiShapeVocabularyCoverage:
     """
-    Guard 4a: every catalog ROI shape is expressible as an engine geometry, so
-    a shape the GUI offers can never be one a protocol cannot carry.
+    Guard 4a: a shape the editor can produce is one a protocol can carry, at
+    both ends of each kind's range.
     """
 
-    def test_every_catalog_token_maps_to_a_geometry(self):
-        from dti_alps.gui.config import ROI_SHAPES
-
-        for shape in ROI_SHAPES:
-            cfg = build_batch_state(FormState(roi_shape_flags={shape.token: True}), []).config
-            assert cfg.roi_shapes == [shape.geometry]
-
-    def test_every_catalog_geometry_survives_a_protocol_round_trip(self, tmp_path):
-        from dti_alps.gui.config import ROI_SHAPES
-
-        cfg = build_batch_state(
-            FormState(roi_shape_flags={s.token: True for s in ROI_SHAPES}), []
-        ).config
+    def test_editor_range_extremes_survive_a_protocol_round_trip(self, tmp_path):
+        shapes = (
+            RoiShape("sphere", 1.0),
+            RoiShape("sphere", 6.0),
+            RoiShape("square", 2.0),
+            RoiShape("square", 10.0),
+        )
+        cfg = build_batch_state(FormState(roi_shapes=shapes), []).config
         path = tmp_path / "protocol.json"
         write_protocol(path, cfg)
 

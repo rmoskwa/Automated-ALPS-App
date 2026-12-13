@@ -36,6 +36,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -45,6 +47,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -75,12 +78,16 @@ from ..processing.run_log import LogFileSink, format_log_line
 from ..processing.validators import validate_runnable, validate_synb0_output_dir
 from . import config
 from .form_model import (
+    DEFAULT_ROI_SHAPES,
     NAV_DATA_INPUT,
     NAV_NONE,
     NAV_OUTPUT_SETUP,
+    NAV_ROI,
     NAV_SYNB0,
+    ROI_EDITOR_START_SIZES,
     FormState,
     OptionState,
+    RoiShape,
     build_batch_state,
     collect_output_config,
     compute_blockers,
@@ -226,8 +233,10 @@ class DTIALPSApplication(QMainWindow):
         # CLI option-row handles, keyed stage -> option name (Decision 9); the Qt
         # twin of the Tk adapter's ``cli_option_vars``. Populated in region (c-i).
         self.cli_option_rows: dict[str, dict] = {}
-        # ROI-shape / output-retention checkboxes, populated in region (c-ii).
-        self.roi_shape_checks: dict[str, QWidget] = {}
+        # The ROI shapes list (PRD 0025): the adapter holds the ordered entries
+        # and the list widget is redrawn from them, never read back.
+        self.roi_shapes: list[RoiShape] = list(DEFAULT_ROI_SHAPES)
+        # Output-retention checkboxes, populated in region (c-ii).
         self.output_option_checks: dict[str, QWidget] = {}
 
         # Build UI
@@ -272,7 +281,6 @@ class DTIALPSApplication(QMainWindow):
         fa_spin = getattr(self, "fa_threshold_spin", None)
         fa_threshold = fa_spin.value() if fa_spin is not None else config.FA_THRESHOLD
 
-        roi_shape_flags = {key: chk.isChecked() for key, chk in self.roi_shape_checks.items()}
         output_flags = {key: chk.isChecked() for key, chk in self.output_option_checks.items()}
         search = {name: spin.value() for name, spin in self.adaptive_search_spins.items()}
         cli_options = {
@@ -308,7 +316,7 @@ class DTIALPSApplication(QMainWindow):
             output_dir=self._txt("output_dir_edit", ""),
             staging_enabled=self._checked("staging_enabled_check", False),
             staging_dir_raw=self._txt("staging_dir_edit", ""),
-            roi_shape_flags=roi_shape_flags,
+            roi_shapes=tuple(self.roi_shapes),
             output_flags=output_flags,
             cli_options=cli_options,
         )
@@ -389,7 +397,7 @@ class DTIALPSApplication(QMainWindow):
         """Route a blocker row's semantic target to the matching nav page."""
         if target == NAV_OUTPUT_SETUP:
             self._show_output_setup()
-        elif target in (NAV_DATA_INPUT, NAV_SYNB0):
+        elif target in (NAV_DATA_INPUT, NAV_SYNB0, NAV_ROI):
             stages = self._current_stages()
             for idx, (stage_id, _name) in enumerate(stages):
                 if stage_id == target:
@@ -1473,48 +1481,72 @@ class DTIALPSApplication(QMainWindow):
         param_group = QGroupBox("ROI Placement Parameters")
         params = QGridLayout(param_group)
 
-        # ROI shapes — token, label, default, and order all come from the
-        # catalog (config.ROI_SHAPES), the single source shared with form_model.
+        # ROI shapes — an editor row (kind, size, Add) over the ROI shapes list
+        # (PRD 0025). Kinds, size keys and ranges all come from the engine's
+        # ROI_SHAPE_SIZES, so the editor cannot offer a size the engine rejects.
         params.addWidget(QLabel("ROI Shapes:"), 0, 0, Qt.AlignLeft | Qt.AlignTop)
-        shapes_row = QHBoxLayout()
-        for shape in config.ROI_SHAPES:
-            chk = QCheckBox(shape.label)
-            chk.setChecked(shape.default)
-            self.roi_shape_checks[shape.token] = chk
-            shapes_row.addWidget(chk)
-        shapes_row.addStretch()
-        shapes_container = QWidget()
-        shapes_container.setLayout(shapes_row)
-        params.addWidget(shapes_container, 0, 1, 1, 2)
+        editor_row = QHBoxLayout()
+        editor_row.setContentsMargins(0, 0, 0, 0)
+        self.roi_kind_combo = QComboBox()
+        for kind in config.ROI_SHAPE_SIZES:
+            self.roi_kind_combo.addItem(kind.capitalize(), kind)
+        editor_row.addWidget(self.roi_kind_combo)
+        self.roi_size_label = QLabel()
+        editor_row.addWidget(self.roi_size_label)
+        self.roi_size_spin = QDoubleSpinBox()
+        self.roi_size_spin.setDecimals(1)
+        self.roi_size_spin.setSingleStep(0.5)
+        editor_row.addWidget(self.roi_size_spin)
+        self.roi_add_btn = QPushButton("Add")
+        editor_row.addWidget(self.roi_add_btn)
+        editor_row.addStretch()
+        editor_container = QWidget()
+        editor_container.setLayout(editor_row)
+        params.addWidget(editor_container, 0, 1, 1, 2)
+
+        self.roi_shapes_list = QListWidget()
+        self.roi_shapes_list.setMinimumHeight(72)
+        self.roi_shapes_list.setMaximumHeight(120)
+        self.roi_shapes_list.setMaximumWidth(320)
+        params.addWidget(self.roi_shapes_list, 1, 1, 1, 2, Qt.AlignLeft)
+
+        self.roi_kind_combo.currentIndexChanged.connect(self._on_roi_kind_change)
+        self.roi_size_spin.valueChanged.connect(self._refresh_roi_add_state)
+        self.roi_add_btn.clicked.connect(self._add_roi_shape)
+        self.roi_shapes_list.itemClicked.connect(
+            lambda item: self._load_roi_shape(item.data(Qt.UserRole))
+        )
+        self._on_roi_kind_change()
+        self._refresh_roi_shapes_list()
 
         # FA threshold — bounded spin box (Decision 10).
-        params.addWidget(QLabel("FA Threshold:"), 1, 0, Qt.AlignLeft)
+        params.addWidget(QLabel("FA Threshold:"), 2, 0, Qt.AlignLeft)
         self.fa_threshold_spin = QDoubleSpinBox()
         self.fa_threshold_spin.setRange(0.0, 1.0)
         self.fa_threshold_spin.setSingleStep(0.05)
         self.fa_threshold_spin.setValue(config.FA_THRESHOLD)
-        params.addWidget(self.fa_threshold_spin, 1, 1, Qt.AlignLeft)
+        params.addWidget(self.fa_threshold_spin, 2, 1, Qt.AlignLeft)
         fa_desc = QLabel("Minimum FA value for ROI voxels (filters out CSF)")
         fa_desc.setStyleSheet("color: gray;")
-        params.addWidget(fa_desc, 1, 2, Qt.AlignLeft)
+        params.addWidget(fa_desc, 2, 2, Qt.AlignLeft)
 
         # ALPS method
-        params.addWidget(QLabel("ALPS Method:"), 2, 0, Qt.AlignLeft)
+        params.addWidget(QLabel("ALPS Method:"), 3, 0, Qt.AlignLeft)
         self.alps_method_combo = QComboBox()
         self.alps_method_combo.addItems(config.ALPS_METHODS)
         self.alps_method_combo.setCurrentText(config.DEFAULT_ALPS_METHOD)
-        params.addWidget(self.alps_method_combo, 2, 1, Qt.AlignLeft)
+        params.addWidget(self.alps_method_combo, 3, 1, Qt.AlignLeft)
         alps_desc = QLabel("ALPS-LAB: tensor diagonal, ALPS-PAS: eigenvector-sorted eigenvalues")
         alps_desc.setStyleSheet("color: gray;")
-        params.addWidget(alps_desc, 2, 2, Qt.AlignLeft)
+        params.addWidget(alps_desc, 3, 2, Qt.AlignLeft)
 
         # ROI method
-        params.addWidget(QLabel("ROI Method:"), 3, 0, Qt.AlignLeft)
+        params.addWidget(QLabel("ROI Method:"), 4, 0, Qt.AlignLeft)
         self.adaptive_roi_combo = QComboBox()
         self.adaptive_roi_combo.addItems(config.ROI_METHOD_OPTIONS)
         self.adaptive_roi_combo.setCurrentText(config.DEFAULT_ROI_METHOD)
         self.adaptive_roi_combo.currentTextChanged.connect(self._on_roi_method_change)
-        params.addWidget(self.adaptive_roi_combo, 3, 1, Qt.AlignLeft)
+        params.addWidget(self.adaptive_roi_combo, 4, 1, Qt.AlignLeft)
 
         layout.addWidget(param_group)
 
@@ -1565,6 +1597,70 @@ class DTIALPSApplication(QMainWindow):
         layout.addStretch()
 
         self._register_page("roi", page)
+
+    # --- ROI shapes editor + list (PRD 0025) ----------------------------- #
+    def _roi_draft(self) -> RoiShape:
+        """The shape the editor row currently describes."""
+        # Rounded to the spin box's one decimal so the draft compares equal to
+        # the list entry it was added as.
+        return RoiShape(self.roi_kind_combo.currentData(), round(self.roi_size_spin.value(), 1))
+
+    def _on_roi_kind_change(self):
+        """Re-label and re-range the size spin box for the chosen kind."""
+        kind = self.roi_kind_combo.currentData()
+        size_key, (low, high) = config.ROI_SHAPE_SIZES[kind]
+        self.roi_size_label.setText(f"{size_key.capitalize()} (mm):")
+        self.roi_size_spin.setRange(low, high)
+        self.roi_size_spin.setValue(ROI_EDITOR_START_SIZES[kind])
+        self._refresh_roi_add_state()
+
+    def _refresh_roi_add_state(self):
+        """Add is disabled while the draft is already in the list."""
+        self.roi_add_btn.setEnabled(self._roi_draft() not in self.roi_shapes)
+
+    def _refresh_roi_shapes_list(self):
+        """Redraw the list rows (label + remove control) from ``self.roi_shapes``."""
+        self.roi_shapes_list.clear()
+        for shape in self.roi_shapes:
+            item = QListWidgetItem(shape.label)
+            item.setData(Qt.UserRole, shape)
+            self.roi_shapes_list.addItem(item)
+            # The row widget holds only the right-aligned remove button; the
+            # rest is empty, so the label shows through and a click there still
+            # reaches the list as a row click.
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 4, 0)
+            row_layout.addStretch()
+            remove_btn = QToolButton()
+            remove_btn.setText("\u2715")
+            remove_btn.setAutoRaise(True)
+            remove_btn.setToolTip(f"Remove {shape.label}")
+            remove_btn.clicked.connect(lambda _=False, s=shape: self._remove_roi_shape(s))
+            row_layout.addWidget(remove_btn)
+            item.setSizeHint(row.sizeHint())
+            self.roi_shapes_list.setItemWidget(item, row)
+        self._refresh_roi_add_state()
+
+    def _add_roi_shape(self):
+        """Append the editor's draft to the ROI shapes list."""
+        draft = self._roi_draft()
+        if draft in self.roi_shapes:
+            return
+        self.roi_shapes.append(draft)
+        self._refresh_roi_shapes_list()
+        self._update_run_button_state()
+
+    def _remove_roi_shape(self, shape: RoiShape):
+        """Drop one entry; an emptied list becomes a Run blocker."""
+        self.roi_shapes.remove(shape)
+        self._refresh_roi_shapes_list()
+        self._update_run_button_state()
+
+    def _load_roi_shape(self, shape: RoiShape):
+        """Show a list row in the editor (there is no in-place edit)."""
+        self.roi_kind_combo.setCurrentIndex(self.roi_kind_combo.findData(shape.kind))
+        self.roi_size_spin.setValue(shape.size_mm)
 
     def _create_output_setup_page(self):
         page, content = self._scroll_page(
@@ -2191,7 +2287,9 @@ class DTIALPSApplication(QMainWindow):
         """Start batch pipeline execution."""
         # Pre-flight validation (first-failure-wins); adapter owns dialog phrasing.
         output_dir = self.output_dir_edit.text()
-        ok, kind, invalid_ids = validate_runnable(self.subject_files_list, output_dir)
+        ok, kind, invalid_ids = validate_runnable(
+            self.subject_files_list, output_dir, self.roi_shapes
+        )
         if not ok:
             if kind == "no_subjects":
                 QMessageBox.critical(self, "Validation Error", "No subject folders added.")
@@ -2205,6 +2303,8 @@ class DTIALPSApplication(QMainWindow):
                     f"Some subjects have missing files:\n{names}\n\n"
                     "Please remove invalid subjects or add missing files.",
                 )
+            elif kind == "no_roi_shapes":
+                QMessageBox.critical(self, "Validation Error", "Add at least one ROI shape.")
             elif kind == "no_output_dir":
                 QMessageBox.critical(
                     self, "Validation Error", "Please specify an output directory."

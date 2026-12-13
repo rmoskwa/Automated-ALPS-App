@@ -180,15 +180,19 @@ The typed protocol a background worker sends to a front end. Produced in `proces
     subset compute, cancellable between subjects. It pushes its **own** small message
     set on a **separate channel**: these are deliberately **not** members of the
     WorkerMessage union, so a report event can never leak into pipeline dispatch.
-- **ROI shape catalog** (`gui/config.py`, `ROI_SHAPES`) — the single ordered table of
-  *selectable* ROI shapes, one frozen **RoiShape**(`token`, `label`, `geometry`,
-  `default`) per row. It owns the **closed** input-selection vocabulary (`sphere2`,
-  `sphere2p5`, `sphere3` — spheres only; squares are CLI-only until the ROI shapes
-  list replaces the catalog) — distinct from the **open** on-disk
-  token vocabulary (any reanalysis radius, `_adaptive`, the `rois` default alias) that
-  ViewerModel's `roi_display_name` parses. Exactly one row is `default=True`: it
-  pre-checks the box and is the "nothing selected" fallback. The engine never imports
-  the catalog; it sees only the `geometry` dict inside `BatchConfig`.
+- **ROI shapes list** (`gui/form_model.py`, `FormState.roi_shapes`) — the ordered list
+  of shapes a GUI run loops over, each a frozen **RoiShape**(`kind`, `size_mm`): a
+  sphere's radius or a square's side length, in mm. Built in the ROI Placement tab by
+  an **editor row** (kind, one size spin box, **Add**) whose labels and ranges come
+  from the engine's `ROI_SHAPE_SIZES`. It starts with Sphere 2.5 mm, has no cap, and
+  keeps insertion order — the order the run processes and writes results. A shape
+  cannot be added twice; clicking a row loads it into the editor (no in-place edit).
+  An **empty** list is a Run blocker ("Add at least one ROI shape"), never a silent
+  default. Rows are labelled like ViewerModel's `roi_display_name`. Any in-range size
+  can be entered, so the input vocabulary is now **open**, like the on-disk one. The engine never imports `RoiShape`; it sees
+  only the `geometry` dict inside `BatchConfig`. _Retired:_ the **ROI shape catalog**
+  (`ROI_SHAPES`, the closed checkbox vocabulary of PRD 0015) and its "nothing
+  selected" fallback.
 - **Form model** (`gui/form_model.py`) — the Qt-free **input model**: pure builders
   over a **FormState** snapshot, the input-side mirror of ResultModel (form snapshot →
   domain objects). Toolkit lifecycle is guarded in the adapter's snapshot step, never
@@ -197,7 +201,7 @@ The typed protocol a background worker sends to a front end. Produced in `proces
     **OptionState**(`enabled`, `value`, `type`)). Holds raw values, never resolved
     config; all interpretation lives in the builders.
   - **build_batch_state(form_state, subjects) -> BatchState** — the pure builder,
-    including the ROI-default fallback. Its `OutputConfig` assembly is also public as
+    mapping the ROI shapes list to geometry dicts in order (no fallback). Its `OutputConfig` assembly is also public as
     `collect_output_config(output_flags)`.
   - **compute_readiness(form_state, subjects, missing_tools) -> Readiness** — the pure
     Run-button decision, with each condition computed independently so the GUI can say
@@ -209,7 +213,7 @@ The typed protocol a background worker sends to a front end. Produced in `proces
     requirement, in nav-flow order, empty exactly when `can_run`. The readiness strip's
     **only** phrasing home.
     - **Blocker target** — a semantic page id (`NAV_DATA_INPUT`, `NAV_SYNB0`,
-      `NAV_OUTPUT_SETUP`) naming *where to send the user* without importing a widget;
+      `NAV_ROI`, `NAV_OUTPUT_SETUP`) naming *where to send the user* without importing a widget;
       the adapter maps each to its page. `NAV_NONE` means no page fixes it, so the row
       is plain text, not a link.
 

@@ -2,8 +2,6 @@
 Configuration constants and default values for DTI-ALPS GUI.
 """
 
-from dataclasses import dataclass
-
 # Domain constants live in the engine (processing/constants.py). They are
 # re-exported here (not redefined) so the GUI's existing ``config.X`` references
 # keep resolving and the GUI and engine cannot disagree about a value. The
@@ -20,7 +18,7 @@ from ..processing.constants import (  # noqa: F401
     FA_THRESHOLD,
     READOUT_TIME_RANGE,
     ROI_METHOD_OPTIONS,
-    ROI_SPHERE_RADIUS_RANGE,
+    ROI_SHAPE_SIZES,
     TENSOR_DXX_INDEX,
     TENSOR_DYY_INDEX,
     TENSOR_DZZ_INDEX,
@@ -48,28 +46,6 @@ RPE_SCHEMES = {
     "header": "PE info from image headers",
 }
 
-
-# ROI shape catalog (PRD 0015) — the single ordered source for the *selectable*
-# ROI shapes. One row per shape; the checkbox adapter reads token/label/default
-# and the row order, the form builder reads token/geometry. This owns the closed
-# input-selection vocabulary; the viewer's roi_display_name parses the open
-# on-disk vocabulary separately. Exactly one row is default=True — it both
-# pre-checks the box and is the "nothing selected" fallback in form_model.
-@dataclass(frozen=True)
-class RoiShape:
-    """One selectable ROI shape: its token, GUI label, engine geometry, default."""
-
-    token: str  # input-selection token, e.g. "sphere3"
-    label: str  # GUI display text, e.g. "Sphere 3.0mm"
-    geometry: dict  # engine contract value passed into BatchConfig.roi_shapes
-    default: bool  # the one canonical default (pre-check + empty-selection fallback)
-
-
-ROI_SHAPES = (
-    RoiShape("sphere2", "Sphere 2.0mm", {"type": "sphere", "radius": 2.0}, False),
-    RoiShape("sphere2p5", "Sphere 2.5mm", {"type": "sphere", "radius": 2.5}, True),
-    RoiShape("sphere3", "Sphere 3.0mm", {"type": "sphere", "radius": 3.0}, False),
-)
 
 # File type filters for file dialogs
 NIFTI_FILETYPES = [("NIfTI files", "*.nii *.nii.gz"), ("All files", "*.*")]

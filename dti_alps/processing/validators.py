@@ -3,6 +3,7 @@ Input validation for DTI-ALPS pipeline.
 """
 
 import os
+from collections.abc import Sequence
 
 from .discovery import SubjectFiles
 
@@ -112,13 +113,13 @@ def is_readout_valid(auto: bool, raw: str) -> bool:
 
 
 def validate_runnable(
-    subjects: list[SubjectFiles], output_dir: str
+    subjects: list[SubjectFiles], output_dir: str, roi_shapes: Sequence
 ) -> tuple[bool, str | None, list[str] | None]:
     """
     Decide whether a batch can be launched, first-failure-wins.
 
-    Reproduces the pre-flight checks in their original order: no subjects, then
-    any subject with missing files, then a missing output directory. Returns a
+    The pre-flight checks, in order: no subjects, then any subject with missing
+    files, then an empty ROI shapes list, then a missing output directory. Returns a
     structured verdict; the caller owns all dialog phrasing (including the
     "first 5 + (and N more)" truncation of the invalid-subject ids).
 
@@ -128,6 +129,9 @@ def validate_runnable(
         The subjects queued for processing.
     output_dir : str
         The configured output directory.
+    roi_shapes : Sequence
+        The ROI shapes the run would loop over. Only emptiness is checked: there
+        is no default-shape fallback, so an empty list cannot run.
 
     Returns
     -------
@@ -135,7 +139,7 @@ def validate_runnable(
         ``(ok, kind, payload)``. When ``ok`` is True, ``kind`` and ``payload``
         are ``None``. Otherwise ``kind`` is one of ``"no_subjects"``,
         ``"invalid_subjects"`` (with ``payload`` the list of invalid subject
-        ids), or ``"no_output_dir"``.
+        ids), ``"no_roi_shapes"``, or ``"no_output_dir"``.
     """
     if not subjects:
         return (False, "no_subjects", None)
@@ -143,6 +147,9 @@ def validate_runnable(
     invalid_ids = [s.subject_id for s in subjects if not s.is_valid]
     if invalid_ids:
         return (False, "invalid_subjects", invalid_ids)
+
+    if not roi_shapes:
+        return (False, "no_roi_shapes", None)
 
     if not output_dir:
         return (False, "no_output_dir", None)
