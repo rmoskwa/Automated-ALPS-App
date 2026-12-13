@@ -106,6 +106,7 @@ from .result_model import (
     SetRowStatus,
     ShowBatchResults,
 )
+from .shape_preview import ShapePreviewPanel
 from .user_config import UserConfig, get_user_config
 from .viewer import ResultsViewerPanel
 
@@ -1528,6 +1529,7 @@ class DTIALPSApplication(QMainWindow):
         params.addWidget(self.fa_threshold_spin, 2, 1, Qt.AlignLeft)
         fa_desc = QLabel("Minimum FA value for ROI voxels (filters out CSF)")
         fa_desc.setStyleSheet("color: gray;")
+        fa_desc.setWordWrap(True)
         params.addWidget(fa_desc, 2, 2, Qt.AlignLeft)
 
         # ALPS method
@@ -1538,6 +1540,7 @@ class DTIALPSApplication(QMainWindow):
         params.addWidget(self.alps_method_combo, 3, 1, Qt.AlignLeft)
         alps_desc = QLabel("ALPS-LAB: tensor diagonal, ALPS-PAS: eigenvector-sorted eigenvalues")
         alps_desc.setStyleSheet("color: gray;")
+        alps_desc.setWordWrap(True)
         params.addWidget(alps_desc, 3, 2, Qt.AlignLeft)
 
         # ROI method
@@ -1547,8 +1550,15 @@ class DTIALPSApplication(QMainWindow):
         self.adaptive_roi_combo.setCurrentText(config.DEFAULT_ROI_METHOD)
         self.adaptive_roi_combo.currentTextChanged.connect(self._on_roi_method_change)
         params.addWidget(self.adaptive_roi_combo, 4, 1, Qt.AlignLeft)
+        params.setColumnStretch(2, 1)
 
-        layout.addWidget(param_group)
+        # Two columns (PRD 0025, Decision 16): the controls on the left, the
+        # shape preview they drive on the right.
+        columns = QHBoxLayout()
+        left = QVBoxLayout()
+        columns.addLayout(left, 3)
+        layout.addLayout(columns, 1)
+        left.addWidget(param_group)
 
         # Adaptive search envelope — five bounded spin boxes seeded from the
         # AdaptiveSearchConfig defaults (PRD 0023). Visible only for the methods
@@ -1575,26 +1585,22 @@ class DTIALPSApplication(QMainWindow):
             search_grid.addWidget(spin, row, 1, Qt.AlignLeft)
             self.adaptive_search_spins[field_name] = spin
         search_grid.setColumnStretch(2, 1)
-        layout.addWidget(self.adaptive_search_group)
+        left.addWidget(self.adaptive_search_group)
+        left.addStretch()
         # Sync initial visibility to the default ROI method (Both -> visible).
         self._on_roi_method_change()
 
-        info_group = QGroupBox("ROI Placement Process")
-        info_layout = QVBoxLayout(info_group)
-        info_layout.addWidget(
-            QLabel(
-                "The ROI placement process (after registration) involves:\n\n"
-                "1. Transform ROI templates to native space using inverse warp\n"
-                "2. Find centroid of each transformed mask\n"
-                "3. Optionally adapt placement using fiber orientation (V1)\n"
-                "4. Create spherical ROIs at final centroid positions\n\n"
-                "ROI masks created:\n"
-                "  - Left/Right Projection (superior corona radiata)\n"
-                "  - Left/Right Association (superior longitudinal fasciculus)"
-            )
-        )
-        layout.addWidget(info_group)
-        layout.addStretch()
+        # The shape preview follows the editor's draft, the two association
+        # drift spin boxes and the ROI method, live. Connected after the
+        # editor's own handlers so a kind change is re-ranged before it is drawn.
+        self.shape_preview = ShapePreviewPanel()
+        columns.addWidget(self.shape_preview, 2)
+        self.roi_kind_combo.currentIndexChanged.connect(self._refresh_shape_preview)
+        self.roi_size_spin.valueChanged.connect(self._refresh_shape_preview)
+        self.adaptive_roi_combo.currentTextChanged.connect(self._refresh_shape_preview)
+        for field_name in ("max_y_drift", "max_z_drift"):
+            self.adaptive_search_spins[field_name].valueChanged.connect(self._refresh_shape_preview)
+        self._refresh_shape_preview()
 
         self._register_page("roi", page)
 
@@ -1656,6 +1662,17 @@ class DTIALPSApplication(QMainWindow):
         self.roi_shapes.remove(shape)
         self._refresh_roi_shapes_list()
         self._update_run_button_state()
+
+    def _refresh_shape_preview(self):
+        """Redraw the shape preview from the editor's draft and the drift controls."""
+        draft = self._roi_draft()
+        self.shape_preview.set_inputs(
+            kind=draft.kind,
+            size_mm=draft.size_mm,
+            max_y_drift=self.adaptive_search_spins["max_y_drift"].value(),
+            max_z_drift=self.adaptive_search_spins["max_z_drift"].value(),
+            roi_method=self.adaptive_roi_combo.currentText(),
+        )
 
     def _load_roi_shape(self, shape: RoiShape):
         """Show a list row in the editor (there is no in-place edit)."""

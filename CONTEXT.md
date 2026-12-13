@@ -193,6 +193,23 @@ The typed protocol a background worker sends to a front end. Produced in `proces
   only the `geometry` dict inside `BatchConfig`. _Retired:_ the **ROI shape catalog**
   (`ROI_SHAPES`, the closed checkbox vocabulary of PRD 0015) and its "nothing
   selected" fallback.
+- **Shape preview model** (`gui/shape_preview_model.py`) — the Qt-free model behind the
+  ROI Placement tab's **shape preview**. `build_shape_preview(kind, size_mm,
+  voxel_size_mm, max_y_drift, max_z_drift, roi_method)` builds the editor's draft with
+  the engine's own `create_shape_mask` on a small synthetic grid and returns a frozen
+  **ShapePreview** of plain data: the ideal outline, the mask's voxels on the centroid
+  slice (a sphere is shown as that cross-section), voxel counts, captions and the view
+  extent. The widget (`gui/shape_preview.py`) only paints, so the preview cannot show a
+  voxel the engine would not produce.
+  - **Fibre schematic** — one hemisphere in axial view, projection band left and
+    association band right: each 10 mm wide with a 2 mm gap, centres 12 mm apart. The
+    draft is drawn on both, centred on a voxel at each band's centre. These are drawing
+    constants that live beside the model; the engine never reads them.
+  - **Preview voxel size** — one isotropic value, 1.0–3.0 mm, default 2.0. A preview
+    aid only: not in `FormState`, not persisted, never sent to the engine.
+  - **Drift ghosts** — for the methods that run an adaptive pass (Adaptive, Both), the
+    association ROI's dashed outlines at ±`max_y_drift` voxels along Y; Z drift is
+    through-plane, so it is a caption. Both are absent for Standard.
 - **Form model** (`gui/form_model.py`) — the Qt-free **input model**: pure builders
   over a **FormState** snapshot, the input-side mirror of ResultModel (form snapshot →
   domain objects). Toolkit lifecycle is guarded in the adapter's snapshot step, never
