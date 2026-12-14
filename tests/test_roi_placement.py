@@ -61,6 +61,15 @@ class TestSphereMask:
         assert mask[4, 6, 4]
         assert not mask[4, 7, 4]
 
+    @pytest.mark.parametrize("voxel_mm", [1.1, 1.7, 2.2, 2.4])
+    @pytest.mark.parametrize(("multiple", "voxels"), [(1, 7), (2, 33)])
+    def test_boundary_stays_inclusive_with_float32_header_zooms(self, voxel_mm, multiple, voxels):
+        # NIfTI headers store voxel sizes as float32, and float32(2.4) is a hair
+        # above 2.4 -- voxels exactly on the radius must not drop out.
+        vox = tuple(np.float32(v) for v in (voxel_mm, voxel_mm, voxel_mm))
+        mask = create_sphere_mask((11, 11, 11), (5, 5, 5), multiple * voxel_mm, vox)
+        assert int(mask.sum()) == voxels
+
 
 class TestSquareMask:
     """create_square_mask -- mm half-length membership on one axial slice, inclusive."""

@@ -22,6 +22,11 @@ module (alps_calculation.py) and constants.py.
 
 import numpy as np
 
+# Voxel sizes arrive as float32 from the NIfTI header (float32(2.4) is a hair
+# above 2.4), so a voxel exactly on a shape's boundary needs a relative tolerance
+# to stay in -- far below any real size step, far above float32 rounding.
+_BOUNDARY_RTOL = 1e-6
+
 
 def create_sphere_mask(
     shape: tuple[int, int, int],
@@ -57,7 +62,7 @@ def create_sphere_mask(
         + ((z - center_voxel[2]) * voxel_size[2]) ** 2
     )
 
-    return dist_sq <= radius_mm**2
+    return dist_sq <= (radius_mm * (1 + _BOUNDARY_RTOL)) ** 2
 
 
 def create_square_mask(
@@ -93,10 +98,7 @@ def create_square_mask(
         Binary mask with the square
     """
     x, y, z = np.ogrid[: shape[0], : shape[1], : shape[2]]
-    # Voxel sizes arrive as float32 from the NIfTI header (float32(2.2) is a hair
-    # above 2.2), so a voxel exactly on the boundary needs a relative tolerance
-    # to stay in -- far below any real size step, far above float32 rounding.
-    half = length_mm / 2 * (1 + 1e-6)
+    half = length_mm / 2 * (1 + _BOUNDARY_RTOL)
 
     return (
         (np.abs(x - center_voxel[0]) * voxel_size[0] <= half)
