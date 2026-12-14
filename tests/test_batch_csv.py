@@ -195,9 +195,9 @@ def test_shape_csv_missing_shape_yields_blank_cells(tmp_path):
             alps_results_by_shape={},
         )
     ]
-    csv_path = tmp_path / "alps_results_squarev9.csv"
+    csv_path = tmp_path / "alps_results_square6.csv"
     _runner("ALPS-LAB", results, str(tmp_path))._write_shape_csv(
-        str(csv_path), "squarev9", "ALPS-LAB"
+        str(csv_path), "square6", "ALPS-LAB"
     )
 
     assert csv_path.read_bytes() == _expected_bytes(

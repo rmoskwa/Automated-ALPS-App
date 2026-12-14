@@ -10,8 +10,33 @@ import pytest
 from dti_alps.processing.constants import (
     DEFAULT_ROI_METHOD,
     ROI_METHOD_OPTIONS,
+    ROI_SHAPE_SIZES,
+    ROI_SPHERE_RADIUS_RANGE,
+    ROI_SQUARE_LENGTH_RANGE,
     placement_modes,
 )
+
+
+def test_sphere_radius_range_is_one_to_six_mm():
+    assert ROI_SPHERE_RADIUS_RANGE == (1.0, 6.0)
+
+
+def test_square_length_range_is_two_to_ten_mm():
+    assert ROI_SQUARE_LENGTH_RANGE == (2.0, 10.0)
+
+
+def test_shape_sizes_names_each_kinds_size_key_and_range():
+    assert ROI_SHAPE_SIZES == {
+        "sphere": ("radius", (1.0, 6.0)),
+        "square": ("length", (2.0, 10.0)),
+    }
+
+
+def test_every_sized_kind_has_a_mask_builder():
+    """The validated vocabulary and the buildable vocabulary are the same set."""
+    from dti_alps.processing.roi_placement import SHAPE_KINDS
+
+    assert set(SHAPE_KINDS) == set(ROI_SHAPE_SIZES)
 
 
 class TestPlacementModes:

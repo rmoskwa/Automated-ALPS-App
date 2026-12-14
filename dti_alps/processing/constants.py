@@ -81,7 +81,46 @@ def placement_modes(roi_method: str) -> tuple[bool, ...]:
 
 
 # ROI sphere radius validation range (mm)
-ROI_SPHERE_RADIUS_RANGE = (1.0, 4.0)
+ROI_SPHERE_RADIUS_RANGE = (1.0, 6.0)
+
+# ROI square side-length validation range (mm). The minimum is one typical
+# voxel; the maximum admits the largest squares in the literature (~9.4 mm).
+ROI_SQUARE_LENGTH_RANGE = (2.0, 10.0)
+
+# The ROI shape kinds: each kind's size key in a geometry dict
+# (``{"type": "square", "length": 6.0}``) and that size's inclusive range in mm.
+# The single source for CLI and protocol-file validation.
+ROI_SHAPE_SIZES: dict[str, tuple[str, tuple[float, float]]] = {
+    "sphere": ("radius", ROI_SPHERE_RADIUS_RANGE),
+    "square": ("length", ROI_SQUARE_LENGTH_RANGE),
+}
+
+
+def roi_shape_size(geometry: dict) -> tuple[str, float]:
+    """
+    Read a geometry dict as ``(kind, size_mm)``.
+
+    ``{"type": "sphere", "radius": 2.5} -> ("sphere", 2.5)``;
+    ``{"type": "square", "length": 6.0} -> ("square", 6.0)``. The one place the
+    engine decodes a geometry dict, so no consumer hard-codes a kind's size key.
+    Ranges are not checked here: they are an input rule, enforced where input
+    enters (the CLI flags and the protocol reader).
+
+    Raises
+    ------
+    ValueError
+        The kind is unknown (or absent), or the kind's size key is missing.
+    """
+    kind = geometry.get("type")
+    if kind not in ROI_SHAPE_SIZES:
+        raise ValueError(
+            f"Unknown ROI shape kind {kind!r}; expected one of {tuple(ROI_SHAPE_SIZES)}"
+        )
+    size_key = ROI_SHAPE_SIZES[kind][0]
+    if geometry.get(size_key) is None:
+        raise ValueError(f"ROI shape {geometry!r} has no '{size_key}'")
+    return kind, float(geometry[size_key])
+
 
 # MRtrix3 tensor volume indices
 # dwi2tensor outputs: D11, D22, D33, D12, D13, D23

@@ -23,7 +23,7 @@ from ..b0_extraction import (
     create_brain_mask_from_dwi,
     validate_b0_exists,
 )
-from ..constants import placement_modes
+from ..constants import placement_modes, roi_shape_size
 from ..native_placement import ROIPlacementError, place_rois_in_native
 from ..tool_runner import SubprocessToolRunner, ToolRunner
 from .results import (
@@ -433,10 +433,23 @@ class FSLRegistration:
 
         log("Transforming ROI masks to native space...")
 
-        # Get ROI shapes from state (default to sphere 3mm if not set)
-        roi_shapes = getattr(state, "roi_shapes", [{"type": "sphere", "radius": 3.0}])
+        # Get ROI shapes from state (the default sphere if not set)
+        default_radius = results_layout.DEFAULT_SPHERE_RADIUS
+        roi_shapes = getattr(state, "roi_shapes", None)
         if not roi_shapes:
-            roi_shapes = [{"type": "sphere", "radius": 3.0}]
+            roi_shapes = [{"type": "sphere", "radius": default_radius}]
+
+        # Decode every geometry up front, so a malformed entry fails the step
+        # before any shape has been placed and written.
+        try:
+            shapes = [roi_shape_size(shape_config) for shape_config in roi_shapes]
+        except ValueError as exc:
+            return ROIPlacementResult(
+                success=False,
+                roi_mask_paths={},
+                roi_centers={},
+                error_message=str(exc),
+            )
 
         # Determine which placement modes to run
         adaptive_modes = placement_modes(state.adaptive_roi_placement)
@@ -444,13 +457,10 @@ class FSLRegistration:
         # Process each ROI shape × placement mode
         all_results = {}
         for do_adaptive in adaptive_modes:
-            for shape_config in roi_shapes:
-                shape_type = shape_config.get("type", "sphere")
-                sphere_radius = shape_config.get("radius", 3.0) if shape_type == "sphere" else None
-
-                # The on-disk token (with the default-3mm-sphere -> `rois` collapse)
+            for shape_type, size_mm in shapes:
+                # The on-disk token (with the default-sphere -> `rois` collapse)
                 # is owned by results_layout; the _adaptive suffix is added here.
-                shape_name = results_layout.shape_token(shape_type, sphere_radius)
+                shape_name = results_layout.shape_token(shape_type, size_mm)
                 dir_name = results_layout.roi_dir_name(shape_name, adaptive=do_adaptive)
 
                 roi_dir = Path(state.output_dir) / dir_name
@@ -472,7 +482,7 @@ class FSLRegistration:
                         roi_dir=roi_dir,
                         prefix=state.output_prefix,
                         shape_type=shape_type,
-                        sphere_radius=sphere_radius,
+                        size_mm=size_mm,
                         adaptive=do_adaptive,
                         search=getattr(state, "adaptive_search", None),
                         v1_path=state.v1_path,

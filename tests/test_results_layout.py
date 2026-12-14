@@ -55,11 +55,11 @@ class TestNamingRoundTrip:
         [
             "rois",
             "rois_adaptive",
-            "squarev9",
-            "squarev4",
+            "square6",
+            "square4p5",
             "sphere2p5",
             "sphere3",
-            "squarev9_adaptive",
+            "square6_adaptive",
         ],
     )
     def test_dir_round_trips_for_whole_tokens(self, token):
@@ -76,30 +76,46 @@ class TestNamingRoundTrip:
         assert alps_csv_name("rois", adaptive=True) == "alps_results_rois_adaptive.csv"
 
     def test_non_default_token_gets_the_rois_prefix(self):
-        assert roi_dir_name("squarev9") == "rois_squarev9"
-        assert parse_roi_dir("rois_squarev9") == "squarev9"
+        assert roi_dir_name("square6") == "rois_square6"
+        assert parse_roi_dir("rois_square6") == "square6"
 
     def test_adaptive_flag_appends_suffix(self):
-        assert roi_dir_name("squarev9", adaptive=True) == "rois_squarev9_adaptive"
-        assert alps_csv_name("squarev9", adaptive=True) == "alps_results_squarev9_adaptive.csv"
+        assert roi_dir_name("square6", adaptive=True) == "rois_square6_adaptive"
+        assert alps_csv_name("square6", adaptive=True) == "alps_results_square6_adaptive.csv"
 
 
 class TestShapeToken:
-    """geometry -> token, the single home including the default-3mm collapse."""
+    """geometry -> token, the single home including the default-2.5mm collapse."""
 
     def test_default_sphere_collapses_to_the_bare_rois_token(self):
-        assert shape_token("sphere", 3.0) == DEFAULT_ROI_TOKEN
+        assert shape_token("sphere", 2.5) == DEFAULT_ROI_TOKEN
 
     @pytest.mark.parametrize(
         ("radius", "expected"),
-        [(2.0, "sphere2"), (2.5, "sphere2p5"), (3.5, "sphere3p5"), (4.0, "sphere4")],
+        [(2.0, "sphere2"), (3.0, "sphere3"), (3.5, "sphere3p5"), (6.0, "sphere6")],
     )
     def test_non_default_sphere_gets_explicit_token(self, radius, expected):
         assert shape_token("sphere", radius) == expected
 
-    def test_squares_pass_through_by_type(self):
-        assert shape_token("squarev9", None) == "squarev9"
-        assert shape_token("squarev4", None) == "squarev4"
+    @pytest.mark.parametrize(
+        ("length", "expected"),
+        [(4.5, "square4p5"), (6.0, "square6"), (2.0, "square2"), (10.0, "square10")],
+    )
+    def test_square_token_carries_its_length(self, length, expected):
+        assert shape_token("square", length) == expected
+
+    def test_square_never_collapses_to_the_default_token(self):
+        # 2.5 is the default *sphere* radius; a 2.5 mm square is its own shape.
+        assert shape_token("square", 2.5) == "square2p5"
+
+    def test_integer_sizes_format_like_their_float_equivalents(self):
+        # A hand-written protocol may carry `10` rather than `10.0`.
+        assert shape_token("square", 10) == "square10"
+        assert shape_token("sphere", 3) == "sphere3"
+
+    def test_unknown_kind_is_rejected(self):
+        with pytest.raises(ValueError, match="cube"):
+            shape_token("cube", 4.0)
 
     def test_parse_rejects_non_roi_dirs(self):
         assert parse_roi_dir("registration") is None
@@ -107,7 +123,7 @@ class TestShapeToken:
 
     def test_csv_name(self):
         assert alps_csv_name("rois") == "alps_results.csv"
-        assert alps_csv_name("squarev9") == "alps_results_squarev9.csv"
+        assert alps_csv_name("square6") == "alps_results_square6.csv"
         assert alps_csv_name("sphere2p5") == "alps_results_sphere2p5.csv"
 
 
@@ -119,20 +135,20 @@ class TestCsvNames:
         assert alps_csv_names(set()) == ["alps_results.csv"]
 
     def test_single_non_default_token_yields_its_suffixed_name(self):
-        assert alps_csv_names(["squarev9"]) == ["alps_results_squarev9.csv"]
+        assert alps_csv_names(["square6"]) == ["alps_results_square6.csv"]
 
     def test_multiple_tokens_yield_the_ordered_suffixed_set(self):
-        assert alps_csv_names(["squarev9", "sphere2p5"]) == [
+        assert alps_csv_names(["square6", "sphere2p5"]) == [
             "alps_results_sphere2p5.csv",
-            "alps_results_squarev9.csv",
+            "alps_results_square6.csv",
         ]
 
     def test_ordering_is_stable_sorted_regardless_of_input_order(self):
-        tokens = {"squarev9", "rois", "sphere2p5"}
+        tokens = {"square6", "rois", "sphere2p5"}
         assert alps_csv_names(tokens) == [
             "alps_results.csv",
             "alps_results_sphere2p5.csv",
-            "alps_results_squarev9.csv",
+            "alps_results_square6.csv",
         ]
 
 
@@ -187,7 +203,7 @@ class TestReadAlpsCsvPas:
 
     def test_method_and_values(self, tmp_path):
         path = _write_csv(
-            tmp_path / "alps_results_squarev9.csv",
+            tmp_path / "alps_results_square6.csv",
             [
                 "Filename",
                 "Left Hemisphere ALPS-PAS",
@@ -380,7 +396,7 @@ class TestWriteAlpsCsv:
                 )
             },
         )
-        path = tmp_path / "alps_results_squarev9.csv"
+        path = tmp_path / "alps_results_square6.csv"
         write_alps_csv(path, table)
 
         assert path.read_bytes() == _expected_bytes(

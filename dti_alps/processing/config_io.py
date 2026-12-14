@@ -43,7 +43,7 @@ from dataclasses import fields, is_dataclass
 from pathlib import Path
 from typing import Any
 
-from .constants import AdaptiveSearchConfig
+from .constants import ROI_SHAPE_SIZES, AdaptiveSearchConfig
 from .state import BatchConfig, OutputConfig
 
 # The schema version written into every protocol file. Bumped only for a change
@@ -179,8 +179,9 @@ def read_protocol(path: str | Path, base: BatchConfig | None = None) -> BatchCon
     Raises
     ------
     ProtocolError
-        The file is not readable JSON, is not an object, or carries a key that
-        is neither a protocol field nor the version marker. Run-placement keys
+        The file is not readable JSON, is not an object, carries a key that
+        is neither a protocol field nor the version marker, or lists an ROI
+        shape of an unknown kind or out-of-range size. Run-placement keys
         get their own message, because finding one means the file was
         hand-edited or produced by something other than this writer.
     """
@@ -218,6 +219,8 @@ def read_protocol(path: str | Path, base: BatchConfig | None = None) -> BatchCon
         nested = _NESTED_TYPES.get(key)
         if nested is not None:
             value = _rebuild(nested, value, key, path)
+        elif key == "roi_shapes":
+            value = _roi_shapes(value, path)
         values[key] = value
 
     return BatchConfig(**values)
@@ -241,3 +244,55 @@ def _rebuild(cls, value, key: str, path: str | Path):
         # out-of-range protocol fails here with the engine's own message rather
         # than surfacing hours later as a strange placement.
         raise ProtocolError(f"Protocol file {path}: '{key}' is invalid -- {err}") from err
+
+
+def _roi_shapes(value: Any, path: str | Path) -> list[dict[str, Any]]:
+    """
+    Validate the ``roi_shapes`` list: each entry a known kind with an in-range size.
+
+    Kinds, size keys and ranges all come from
+    :data:`~dti_alps.processing.constants.ROI_SHAPE_SIZES`. There is no
+    migration: a retired voxel-count square fails like any other unknown kind,
+    and the message names the entry. Duplicate shapes collapse to the first
+    occurrence, so one shape is never processed (and written) twice.
+    """
+    if not isinstance(value, list):
+        raise ProtocolError(f"Protocol file {path}: 'roi_shapes' must be a JSON array")
+
+    shapes: list[dict[str, Any]] = []
+    for index, entry in enumerate(value):
+        try:
+            shape = _roi_shape(entry)
+        except ValueError as err:
+            raise ProtocolError(
+                f"Protocol file {path}: roi_shapes[{index}] ({json.dumps(entry)}) "
+                f"is invalid -- {err}"
+            ) from err
+        if shape not in shapes:
+            shapes.append(shape)
+    return shapes
+
+
+def _roi_shape(entry: Any) -> dict[str, Any]:
+    """One validated geometry dict, its size normalised to a float."""
+    if not isinstance(entry, dict):
+        raise ValueError("an ROI shape must be a JSON object")
+
+    kind = entry.get("type")
+    if not isinstance(kind, str) or kind not in ROI_SHAPE_SIZES:
+        raise ValueError(f"unknown shape type; expected one of {', '.join(ROI_SHAPE_SIZES)}")
+
+    size_key, (minimum, maximum) = ROI_SHAPE_SIZES[kind]
+    unknown = set(entry) - {"type", size_key}
+    if unknown:
+        raise ValueError(f"a {kind} takes '{size_key}', not {', '.join(sorted(unknown))}")
+
+    size = entry.get(size_key)
+    # bool is an int subclass, but `true` is not a size.
+    if isinstance(size, bool) or not isinstance(size, int | float):
+        raise ValueError(f"a {kind} needs a numeric '{size_key}' in mm")
+    # A positive range test, so NaN (which json.loads accepts) fails it too.
+    if not minimum <= size <= maximum:
+        raise ValueError(f"{size_key} must be between {minimum} and {maximum} mm, got {size}")
+
+    return {"type": kind, size_key: float(size)}

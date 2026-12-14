@@ -69,14 +69,17 @@ The artifact the engine writes and the viewer/reports read. Owned by
 `processing/results_layout.py`.
 
 - **ROI type / token** — the machine name of an ROI configuration as it appears on
-  disk: `rois` (the default 3.0 mm sphere), `squarev9`, `squarev4`, `sphere2p5`,
+  disk: `rois` (the default 2.5 mm sphere), `sphere3`, `square6`, `square4p5`,
   optionally suffixed `_adaptive`. The engine speaks **tokens**; the GUI maps a token
-  to a **display name** (`"Square 3x3"`, `"Sphere 2.5mm (r)"`) for the user.
-- **Geometry → token** — `shape_token(shape_type, sphere_radius)` is the single home
-  for turning an ROI *geometry* into its base token, including the **default
-  collapse**: the default 3.0 mm sphere is the bare `rois` token, every other sphere is
-  `sphere{radius}` (`2.5 → sphere2p5`), squares pass through by type. Every writer
-  calls it, so the default sphere cannot land in `rois_sphere3/`.
+  to a **display name** (`"Square 6.0mm"`, `"Sphere 2.5mm (a)"`) for the user. The
+  voxel-count tokens `squarev4` / `squarev9` are retired and no longer recognised.
+- **Geometry → token** — `shape_token(shape_type, size_mm)` is the single home
+  for turning an ROI *geometry* (a kind plus one size in mm: a sphere's radius, a
+  square's side length) into its base token, including the **default collapse**: the
+  default 2.5 mm sphere is the bare `rois` token, every other sphere is
+  `sphere{radius}` (`3.0 → sphere3`), and a square is `square{length}` with the same
+  number formatting (`4.5 → square4p5`, `6.0 → square6`). Every writer calls it, so
+  the default sphere cannot land in `rois_sphere2p5/`. An unknown kind raises.
 - **ROI directory** — `rois/` for the default, `rois_{token}/` otherwise
   (`{token}_adaptive` when adaptive; the adaptive default is `rois_adaptive/`, not
   `rois_rois_adaptive/`). Built by `roi_dir_name`, parsed by `parse_roi_dir`.
@@ -177,14 +180,33 @@ The typed protocol a background worker sends to a front end. Produced in `proces
     subset compute, cancellable between subjects. It pushes its **own** small message
     set on a **separate channel**: these are deliberately **not** members of the
     WorkerMessage union, so a report event can never leak into pipeline dispatch.
-- **ROI shape catalog** (`gui/config.py`, `ROI_SHAPES`) — the single ordered table of
-  *selectable* ROI shapes, one frozen **RoiShape**(`token`, `label`, `geometry`,
-  `default`) per row. It owns the **closed** input-selection vocabulary (`sphere2`,
-  `sphere2p5`, `sphere3`, `squarev4`, `squarev9`) — distinct from the **open** on-disk
-  token vocabulary (any reanalysis radius, `_adaptive`, the `rois` default alias) that
-  ViewerModel's `roi_display_name` parses. Exactly one row is `default=True`: it
-  pre-checks the box and is the "nothing selected" fallback. The engine never imports
-  the catalog; it sees only the `geometry` dict inside `BatchConfig`.
+- **ROI shapes list** (`gui/form_model.py`, `FormState.roi_shapes`) — the ordered list
+  of shapes a GUI run loops over, each a frozen **RoiShape**(`kind`, `size_mm`): a
+  sphere's radius or a square's side length, in mm. Built in the ROI Placement tab by
+  an **editor row** (kind, one size spin box, **Add**) whose labels and ranges come
+  from the engine's `ROI_SHAPE_SIZES`. It starts with Sphere 2.5 mm, has no cap, and
+  keeps insertion order — the order the run processes and writes results. A shape
+  cannot be added twice; clicking a row loads it into the editor (no in-place edit).
+  An **empty** list is a Run blocker ("Add at least one ROI shape"), never a silent
+  default. Rows are labelled like ViewerModel's `roi_display_name`. Any in-range size
+  can be entered, so the input vocabulary is now **open**, like the on-disk one. The engine never imports `RoiShape`; it sees
+  only the `geometry` dict inside `BatchConfig`. _Retired:_ the **ROI shape catalog**
+  (`ROI_SHAPES`, the closed checkbox vocabulary of PRD 0015) and its "nothing
+  selected" fallback.
+- **Shape preview model** (`gui/shape_preview_model.py`) — the Qt-free model behind the
+  ROI Placement tab's **shape preview**. `build_shape_preview(kind, size_mm,
+  voxel_size_mm)` builds the editor's draft with
+  the engine's own `create_shape_mask` on a small synthetic grid and returns a frozen
+  **ShapePreview** of plain data: the ideal outline, the mask's voxels on the centroid
+  slice (a sphere is shown as that cross-section), voxel counts, captions and the view
+  extent. The widget (`gui/shape_preview.py`) only paints, so the preview cannot show a
+  voxel the engine would not produce.
+  - **Fibre schematic** — one hemisphere in axial view, projection band left and
+    association band right: each 10 mm wide with a 2 mm gap, centres 12 mm apart. The
+    draft is drawn on both, centred on a voxel at each band's centre. These are drawing
+    constants that live beside the model; the engine never reads them.
+  - **Preview voxel size** — one isotropic value, 1.0–3.0 mm, default 2.0. A preview
+    aid only: not in `FormState`, not persisted, never sent to the engine.
 - **Form model** (`gui/form_model.py`) — the Qt-free **input model**: pure builders
   over a **FormState** snapshot, the input-side mirror of ResultModel (form snapshot →
   domain objects). Toolkit lifecycle is guarded in the adapter's snapshot step, never
@@ -193,7 +215,7 @@ The typed protocol a background worker sends to a front end. Produced in `proces
     **OptionState**(`enabled`, `value`, `type`)). Holds raw values, never resolved
     config; all interpretation lives in the builders.
   - **build_batch_state(form_state, subjects) -> BatchState** — the pure builder,
-    including the ROI-default fallback. Its `OutputConfig` assembly is also public as
+    mapping the ROI shapes list to geometry dicts in order (no fallback). Its `OutputConfig` assembly is also public as
     `collect_output_config(output_flags)`.
   - **compute_readiness(form_state, subjects, missing_tools) -> Readiness** — the pure
     Run-button decision, with each condition computed independently so the GUI can say
@@ -205,7 +227,7 @@ The typed protocol a background worker sends to a front end. Produced in `proces
     requirement, in nav-flow order, empty exactly when `can_run`. The readiness strip's
     **only** phrasing home.
     - **Blocker target** — a semantic page id (`NAV_DATA_INPUT`, `NAV_SYNB0`,
-      `NAV_OUTPUT_SETUP`) naming *where to send the user* without importing a widget;
+      `NAV_ROI`, `NAV_OUTPUT_SETUP`) naming *where to send the user* without importing a widget;
       the adapter maps each to its page. `NAV_NONE` means no page fixes it, so the row
       is plain text, not a link.
 
@@ -241,14 +263,15 @@ The geometry / quality / search cluster that decides *which voxels* the ALPS for
 reads. A dependency-free, numpy-only leaf, `processing/roi_placement.py`: arrays in →
 masks/tuples out.
 
-- **ROI mask creators** — `create_sphere_mask` (mm-distance, **inclusive** boundary
-  `dist² ≤ r²`, so anisotropic voxels are honoured), `create_square_v9_mask` (a 3×3
-  in-plane block at one Z slice), and `create_square_v4_mask` (a 2×2 block).
-- **V1-optimized corner selection** — squarev4 puts the centroid at one corner of the
-  2×2 and picks the best of four configurations by maximizing mean `|V1_z|`
-  (projection) or `|V1_y|` (association). **Tie-break:** strict `>` in list order, so
-  the **lower-index** configuration wins; falls back to configuration 0 when V1 is
-  absent or every configuration is partly out of bounds.
+- **ROI mask creators** — `create_sphere_mask` (radius in mm) and `create_square_mask`
+  (side length in mm, on the centroid's single axial slice). Both use mm distance on
+  voxel centres with an **inclusive** boundary (`dist² ≤ r²`; `|Δx|, |Δy| ≤ L/2`), so
+  anisotropic voxels are honoured. A square is therefore always odd-sized and centred
+  (on 2 mm voxels: 2.0–3.5 mm → 1 voxel, 4.0–7.5 mm → 3×3, 8.0–10.0 mm → 5×5); a 2×2
+  block is not expressible. `create_shape_mask` dispatches by kind and raises on an
+  unknown one. Size ranges (sphere 1.0–6.0 mm, square 2.0–10.0 mm) live once in
+  `processing/constants.py` (`ROI_SHAPE_SIZES`), read by the CLI validators and the
+  protocol reader.
 - **ROI quality score** — `calculate_roi_quality` returns `(purity,
   direction_strength, mean_fa, combined)` with `combined = purity · direction · FA`,
   then a **crossing-fiber penalty** `sqrt(1.8/ratio)` applied *only* when mean λ2/λ3

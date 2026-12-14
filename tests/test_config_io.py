@@ -47,7 +47,7 @@ def _all_non_default_config() -> BatchConfig:
         synb0_eddy_options={"repol": True, "niter": 7},
         flirt_options={"-dof": "9"},
         fnirt_options={"--warpres": "8,8,8"},
-        roi_shapes=[{"type": "sphere", "radius": 2.5}, {"type": "squarev9"}],
+        roi_shapes=[{"type": "sphere", "radius": 2.5}, {"type": "square", "length": 6.0}],
         fa_threshold=0.35,
         alps_method="ALPS-PAS",
         adaptive_roi_placement="Standard",
@@ -207,6 +207,77 @@ class TestUnknownKeysAreRejected:
 
         with pytest.raises(ProtocolError, match="output_config"):
             read_protocol(path)
+
+
+class TestRoiShapesAreValidated:
+    """Each ``roi_shapes`` entry is a known kind with an in-range size, or the read fails."""
+
+    def _read(self, tmp_path, roi_shapes):
+        path = tmp_path / "protocol.json"
+        path.write_text(json.dumps({"roi_shapes": roi_shapes}))
+        return read_protocol(path)
+
+    def test_sphere_and_square_entries_load(self, tmp_path):
+        shapes = [{"type": "sphere", "radius": 6.0}, {"type": "square", "length": 2.0}]
+
+        assert self._read(tmp_path, shapes).roi_shapes == shapes
+
+    @pytest.mark.parametrize("retired", ["squarev9", "squarev4"])
+    def test_retired_kind_is_rejected_with_the_entry_named(self, tmp_path, retired):
+        shapes = [{"type": "sphere", "radius": 2.5}, {"type": retired}]
+
+        with pytest.raises(ProtocolError, match=rf"roi_shapes\[1\].*{retired}"):
+            self._read(tmp_path, shapes)
+
+    @pytest.mark.parametrize(
+        ("entry", "stated_range"),
+        [
+            ({"type": "sphere", "radius": 6.5}, "1.0 and 6.0 mm"),
+            ({"type": "sphere", "radius": 0.5}, "1.0 and 6.0 mm"),
+            ({"type": "square", "length": 1.5}, "2.0 and 10.0 mm"),
+            ({"type": "square", "length": 10.5}, "2.0 and 10.0 mm"),
+        ],
+    )
+    def test_out_of_range_size_is_rejected_with_the_entry_named(
+        self, tmp_path, entry, stated_range
+    ):
+        with pytest.raises(ProtocolError, match=rf"roi_shapes\[0\].*{stated_range}"):
+            self._read(tmp_path, [entry])
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"type": "square"},  # no size
+            {"type": "square", "radius": 3.0},  # the other kind's size key
+            {"type": "square", "length": "6"},  # not a number
+            {"type": "square", "length": True},  # a bool is not a size
+            {"type": "square", "length": float("nan")},  # json.loads accepts NaN
+            {"length": 6.0},  # no kind
+            "square6",  # not an object
+        ],
+    )
+    def test_malformed_entry_is_rejected_with_the_entry_named(self, tmp_path, entry):
+        with pytest.raises(ProtocolError, match=r"roi_shapes\[0\]"):
+            self._read(tmp_path, [entry])
+
+    def test_roi_shapes_must_be_a_list(self, tmp_path):
+        with pytest.raises(ProtocolError, match="roi_shapes"):
+            self._read(tmp_path, {"type": "sphere", "radius": 2.5})
+
+    def test_duplicates_collapse_to_the_first_occurrence(self, tmp_path):
+        shapes = [
+            {"type": "square", "length": 6.0},
+            {"type": "sphere", "radius": 3.0},
+            {"type": "square", "length": 6},  # same shape, integer spelling
+            {"type": "sphere", "radius": 3.0},
+            {"type": "square", "length": 4.5},
+        ]
+
+        assert self._read(tmp_path, shapes).roi_shapes == [
+            {"type": "square", "length": 6.0},
+            {"type": "sphere", "radius": 3.0},
+            {"type": "square", "length": 4.5},
+        ]
 
 
 class TestMalformedFiles:

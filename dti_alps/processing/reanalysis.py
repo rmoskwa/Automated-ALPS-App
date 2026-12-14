@@ -7,7 +7,7 @@ the preprocessing and registration steps.
 
 Usage:
     dti-alps reanalyze /path/to/output --sphere 3.0
-    dti-alps reanalyze /path/to/output --squarev9
+    dti-alps reanalyze /path/to/output --square 6.0
     dti-alps reanalyze /path/to/output --sphere 2.5 --roi-method Adaptive
 """
 
@@ -39,20 +39,26 @@ from .tool_runner import SubprocessToolRunner, ToolRunner
 
 @dataclass
 class ROIShape:
-    """ROI shape configuration."""
+    """ROI shape configuration: a kind plus one size in millimetres."""
 
-    shape_type: str  # "sphere", "squarev9", or "squarev4"
-    sphere_radius: float | None = None  # Only for sphere type
+    shape_type: str  # "sphere" or "square"
+    sphere_radius: float | None = None  # Only for the sphere kind
+    length: float | None = None  # Side length; only for the square kind
+
+    @property
+    def size_mm(self) -> float | None:
+        """The shape's one size: the sphere's radius or the square's side length."""
+        return self.length if self.shape_type == "square" else self.sphere_radius
 
     @property
     def name(self) -> str:
         """The base on-disk token for folder/file naming.
 
         Delegates to ``results_layout.shape_token`` (the single geometry->token
-        home), so the default 3.0 mm sphere collapses to ``rois`` exactly as the
+        home), so the default sphere collapses to ``rois`` exactly as the
         pipeline's writer does — the two cannot drift.
         """
-        return results_layout.shape_token(self.shape_type, self.sphere_radius)
+        return results_layout.shape_token(self.shape_type, self.size_mm)
 
 
 @dataclass
@@ -286,7 +292,7 @@ def reanalyze_subject(
             roi_dir=roi_dir,
             prefix=subject_id,
             shape_type=roi_shape.shape_type,
-            sphere_radius=roi_shape.sphere_radius,
+            size_mm=roi_shape.size_mm,
             adaptive=adaptive,
             search=search,
             v1_path=str(v1_path) if v1_path else None,

@@ -201,7 +201,7 @@ def test_build_csv_count_matches_shape_token_set():
             status="completed",
             alps_results_by_shape={
                 "rois": {"alps_lab_bilateral": 1.0},
-                "squarev9": {"alps_lab_bilateral": 1.1},
+                "square6": {"alps_lab_bilateral": 1.1},
                 "sphere2p5": {"alps_lab_bilateral": 1.2},
             },
         ),

@@ -104,14 +104,14 @@ def _warn(view: QualityReportView, subject_id: str, group: str, roi: str) -> boo
 # --------------------------------------------------------------------------- #
 class TestLoadFolder:
     def test_discovers_shapes_with_display_labels(self, tmp_path):
-        _make_subject(tmp_path, "sub-01", ["rois", "squarev9"])
+        _make_subject(tmp_path, "sub-01", ["rois", "square6"])
         _make_subject(tmp_path, "sub-02", ["rois"])
 
         result = QualityReportModel().load_folder(tmp_path)
 
         assert isinstance(result, FolderScan)
         assert result.folder == tmp_path
-        assert result.shapes == [("rois", "Sphere 3.0mm"), ("squarev9", "Square 3x3")]
+        assert result.shapes == [("rois", "Sphere 2.5mm"), ("square6", "Square 6.0mm")]
 
     def test_folder_missing(self, tmp_path):
         missing = tmp_path / "nope"
@@ -140,15 +140,15 @@ class TestLoadFolder:
 # --------------------------------------------------------------------------- #
 class TestSubjectsForShape:
     def test_only_subjects_with_that_shape(self, tmp_path):
-        _make_subject(tmp_path, "sub-01", ["rois", "squarev9"])
+        _make_subject(tmp_path, "sub-01", ["rois", "square6"])
         _make_subject(tmp_path, "sub-02", ["rois"])
-        _make_subject(tmp_path, "sub-03", ["squarev9"])
+        _make_subject(tmp_path, "sub-03", ["square6"])
 
         model = QualityReportModel()
         model.load_folder(tmp_path)
 
         assert model.subjects_for_shape("rois") == ["sub-01", "sub-02"]
-        assert model.subjects_for_shape("squarev9") == ["sub-01", "sub-03"]
+        assert model.subjects_for_shape("square6") == ["sub-01", "sub-03"]
 
     def test_empty_when_no_folder_loaded(self):
         assert QualityReportModel().subjects_for_shape("rois") == []
@@ -179,13 +179,13 @@ class TestGenerate:
         assert [row.subject_id for row in view.rows] == ["sub-01", "sub-03"]
 
     def test_view_structure_and_labels(self, tmp_path):
-        _make_subject(tmp_path, "sub-01", ["squarev9"])
+        _make_subject(tmp_path, "sub-01", ["square6"])
         model = QualityReportModel()
         model.load_folder(tmp_path)
-        view = model.generate("squarev9", ["sub-01"])
+        view = model.generate("square6", ["sub-01"])
 
-        assert view.shape_token == "squarev9"
-        assert view.shape_label == "Square 3x3"
+        assert view.shape_token == "square6"
+        assert view.shape_label == "Square 6.0mm"
         assert view.metric_groups == _GROUPS
         assert view.roi_columns == _ROI_COLUMNS
         assert len(view.rows[0].cells) == len(_GROUPS) * len(_ROI_COLUMNS)
@@ -366,7 +366,7 @@ class TestSaveCsv:
 
     def test_default_csv_name(self):
         model = QualityReportModel()
-        assert model.default_csv_name("squarev9_adaptive") == "quality_report_squarev9_adaptive.csv"
+        assert model.default_csv_name("square6_adaptive") == "quality_report_square6_adaptive.csv"
 
 
 # --------------------------------------------------------------------------- #
@@ -376,6 +376,6 @@ class TestBuildView:
     def test_empty_subjects_is_a_headered_but_rowless_view(self):
         view = build_quality_report_view("rois", [])
         assert isinstance(view, QualityReportView)
-        assert view.shape_label == "Sphere 3.0mm"
+        assert view.shape_label == "Sphere 2.5mm"
         assert view.metric_groups == _GROUPS
         assert view.rows == ()

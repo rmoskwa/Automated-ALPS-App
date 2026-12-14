@@ -180,6 +180,10 @@ class TestNewUniqueRuns:
         assert [r.dwi_path for r in unique] == ["/c.nii.gz", "/a.nii.gz", "/b.nii.gz"]
 
 
+# A non-empty ROI shapes list; validate_runnable only checks that one exists.
+_SHAPES = [{"type": "sphere", "radius": 2.5}]
+
+
 class TestValidateRunnable:
     """Tests for validate_runnable()."""
 
@@ -202,17 +206,17 @@ class TestValidateRunnable:
 
     def test_runnable(self):
         """Valid subjects + output dir → ok, no kind/payload."""
-        assert validate_runnable([self._valid("s1")], "/out") == (True, None, None)
+        assert validate_runnable([self._valid("s1")], "/out", _SHAPES) == (True, None, None)
 
     def test_no_subjects(self):
         """Empty subject list → no_subjects."""
-        assert validate_runnable([], "/out") == (False, "no_subjects", None)
+        assert validate_runnable([], "/out", _SHAPES) == (False, "no_subjects", None)
 
     def test_invalid_subjects_returns_ids(self):
         """Any invalid subject → invalid_subjects with the invalid ids."""
         subjects = [self._valid("good"), self._invalid("bad1"), self._invalid("bad2")]
 
-        assert validate_runnable(subjects, "/out") == (
+        assert validate_runnable(subjects, "/out", _SHAPES) == (
             False,
             "invalid_subjects",
             ["bad1", "bad2"],
@@ -220,13 +224,31 @@ class TestValidateRunnable:
 
     def test_no_output_dir(self):
         """Valid subjects but empty output dir → no_output_dir."""
-        assert validate_runnable([self._valid("s1")], "") == (False, "no_output_dir", None)
+        assert validate_runnable([self._valid("s1")], "", _SHAPES) == (False, "no_output_dir", None)
+
+    def test_no_roi_shapes(self):
+        """An empty ROI shapes list → no_roi_shapes; there is no default fallback."""
+        assert validate_runnable([self._valid("s1")], "/out", []) == (
+            False,
+            "no_roi_shapes",
+            None,
+        )
+
+    def test_pre_flight_agrees_with_readiness_on_an_empty_shapes_list(self):
+        """The Run button and the pre-flight check cannot disagree."""
+        from dti_alps.gui.form_model import FormState, compute_readiness
+
+        form = FormState(output_dir="/out", roi_shapes=())
+        subjects = [self._valid("s1")]
+
+        ok, _kind, _payload = validate_runnable(subjects, form.output_dir, form.roi_shapes)
+        assert ok is compute_readiness(form, subjects).can_run is False
 
     def test_first_failure_wins_no_subjects_before_output(self):
         """Empty subjects beats a missing output dir (no_subjects reported first)."""
-        assert validate_runnable([], "") == (False, "no_subjects", None)
+        assert validate_runnable([], "", _SHAPES) == (False, "no_subjects", None)
 
     def test_first_failure_wins_invalid_before_output(self):
         """Invalid subjects beat a missing output dir (invalid_subjects first)."""
-        ok, kind, payload = validate_runnable([self._invalid("bad")], "")
+        ok, kind, payload = validate_runnable([self._invalid("bad")], "", _SHAPES)
         assert (ok, kind, payload) == (False, "invalid_subjects", ["bad"])

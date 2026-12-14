@@ -128,3 +128,11 @@ def test_cli_never_imports_the_gui_package_except_at_the_view_seam():
             f"Importing {module} left dti_alps.gui resident in sys.modules; "
             "the CLI must derive shared vocabulary from the engine, not the GUI."
         )
+
+
+def test_importing_shape_preview_model_imports_no_gui_toolkit():
+    """The shape preview model sits in ``gui/`` but is Qt-free (PRD 0025, Decision 21)."""
+    resident = _forbidden_modules_after_importing(
+        "dti_alps.gui.shape_preview_model", FORBIDDEN_FOR_CLI
+    )
+    assert not resident, f"Importing the shape preview model left {resident} resident."

@@ -6,8 +6,8 @@ part in an import cycle or drag a registration backend into the placement
 science. It owns the three cohesive sub-concerns that decide which voxels the
 ALPS formula reads:
 
-- shape geometry -- create_sphere_mask, create_square_v9_mask, and the
-  V1-optimized create_square_v4_mask (best of four 2x2 corner configurations);
+- shape geometry -- create_sphere_mask and create_square_mask, both mm-sized
+  with an inclusive boundary, dispatched by kind through create_shape_mask;
 - quality scoring -- calculate_roi_quality (fiber purity, direction strength,
   FA, and the lambda2/lambda3 > 1.8 crossing-fiber penalty, Georgiopoulos et
   al. 2024);
@@ -21,6 +21,11 @@ module (alps_calculation.py) and constants.py.
 """
 
 import numpy as np
+
+# Voxel sizes arrive as float32 from the NIfTI header (float32(2.4) is a hair
+# above 2.4), so a voxel exactly on a shape's boundary needs a relative tolerance
+# to stay in -- far below any real size step, far above float32 rounding.
+_BOUNDARY_RTOL = 1e-6
 
 
 def create_sphere_mask(
@@ -57,144 +62,84 @@ def create_sphere_mask(
         + ((z - center_voxel[2]) * voxel_size[2]) ** 2
     )
 
-    return dist_sq <= radius_mm**2
+    return dist_sq <= (radius_mm * (1 + _BOUNDARY_RTOL)) ** 2
 
 
-def create_square_v9_mask(
+def create_square_mask(
     shape: tuple[int, int, int],
-    center_voxel: tuple[int, int, int],
+    center_voxel: tuple[float, float, float],
+    length_mm: float,
+    voxel_size: tuple[float, float, float],
 ) -> np.ndarray:
     """
-    Create a 3x3 square binary mask (9 voxels) in the axial plane.
+    Create a square binary mask on the single axial slice of the given voxel.
 
-    The mask is a 3x3 block centered at the given voxel coordinates,
-    all in the same axial (Z) slice. This provides a simple, reproducible
-    ROI shape that is less sensitive to voxel size variations.
+    A voxel belongs when its centre is within half the side length of the
+    centre voxel in both X and Y, measured in mm, boundary inclusive -- the same
+    convention as :func:`create_sphere_mask`. Blocks are therefore always
+    odd-sized and centred (on 2 mm voxels: 2.0-3.5 mm is 1 voxel, 4.0-7.5 mm is
+    3x3, 8.0-10.0 mm is 5x5). Slice thickness plays no part: the square never
+    leaves the centre voxel's Z slice.
 
     Parameters
     ----------
     shape : tuple of int
         Shape of the output array (x, y, z)
-    center_voxel : tuple of int
-        Center of square in voxel coordinates (x, y, z)
+    center_voxel : tuple of float
+        Center of square in voxel coordinates
+    length_mm : float
+        Side length of the square in millimeters
+    voxel_size : tuple of float
+        Voxel dimensions in millimeters (x, y, z)
 
     Returns
     -------
     np.ndarray
-        Binary mask with 3x3 square (9 voxels)
+        Binary mask with the square
     """
-    mask = np.zeros(shape, dtype=bool)
+    x, y, z = np.ogrid[: shape[0], : shape[1], : shape[2]]
+    half = length_mm / 2 * (1 + _BOUNDARY_RTOL)
 
-    cx, cy, cz = center_voxel
-
-    # Create 3x3 block in axial plane (±1 in X and Y, same Z)
-    for dx in range(-1, 2):
-        for dy in range(-1, 2):
-            x, y, z = cx + dx, cy + dy, cz
-            # Ensure within bounds
-            if 0 <= x < shape[0] and 0 <= y < shape[1] and 0 <= z < shape[2]:
-                mask[x, y, z] = True
-
-    return mask
+    return (
+        (np.abs(x - center_voxel[0]) * voxel_size[0] <= half)
+        & (np.abs(y - center_voxel[1]) * voxel_size[1] <= half)
+        & (z == center_voxel[2])
+    )
 
 
-def create_square_v4_mask(
+# The single home for *kind -> mask builder*. Every builder shares one signature
+# (shape, center_voxel, size_mm, voxel_size), so a shape is fully described by
+# its kind and one millimetre size (sphere: radius; square: side length).
+_MASK_BUILDERS = {
+    "sphere": create_sphere_mask,
+    "square": create_square_mask,
+}
+
+# The closed set of shape kinds the engine can build.
+SHAPE_KINDS = tuple(_MASK_BUILDERS)
+
+
+def create_shape_mask(
+    shape_type: str,
     shape: tuple[int, int, int],
-    center_voxel: tuple[int, int, int],
-    v1_data: np.ndarray | None = None,
-    fiber_type: str = "proj",
+    center_voxel: tuple[float, float, float],
+    size_mm: float,
+    voxel_size: tuple[float, float, float],
 ) -> np.ndarray:
     """
-    Create a 2x2 square binary mask (4 voxels) in the axial plane.
+    Build the mask for an ROI shape of kind ``shape_type`` and size ``size_mm``.
 
-    The centroid is placed at one corner of the 2x2 square. There are 4 possible
-    configurations for the 2x2 square with the centroid as a corner. The optimal
-    configuration is selected by maximizing the average V1(z) for projection ROIs
-    or V1(y) for association ROIs, helping the square encapsulate the track region
-    and avoid boundaries where crossing fibers might exist.
+    ``size_mm`` is the sphere's radius or the square's side length.
 
-    If v1_data is not provided, defaults to centroid at bottom-left corner.
-
-    Parameters
-    ----------
-    shape : tuple of int
-        Shape of the output array (x, y, z)
-    center_voxel : tuple of int
-        Corner voxel coordinates (x, y, z) - one corner of the 2x2 square
-    v1_data : np.ndarray, optional
-        Primary eigenvector data (x, y, z, 3) for optimal configuration selection
-    fiber_type : str
-        Either 'proj' (maximize V1_z) or 'assoc' (maximize V1_y)
-
-    Returns
-    -------
-    np.ndarray
-        Binary mask with 2x2 square (4 voxels)
+    Raises
+    ------
+    ValueError
+        ``shape_type`` is not a known shape kind.
     """
-    cx, cy, cz = center_voxel
-
-    # Define all 4 possible 2x2 configurations with centroid as a corner
-    # Each configuration is a list of (dx, dy) offsets from centroid
-    configurations = [
-        # Centroid at bottom-left: (cx, cy), (cx+1, cy), (cx, cy+1), (cx+1, cy+1)
-        [(0, 0), (1, 0), (0, 1), (1, 1)],
-        # Centroid at bottom-right: (cx-1, cy), (cx, cy), (cx-1, cy+1), (cx, cy+1)
-        [(-1, 0), (0, 0), (-1, 1), (0, 1)],
-        # Centroid at top-left: (cx, cy-1), (cx+1, cy-1), (cx, cy), (cx+1, cy)
-        [(0, -1), (1, -1), (0, 0), (1, 0)],
-        # Centroid at top-right: (cx-1, cy-1), (cx, cy-1), (cx-1, cy), (cx, cy)
-        [(-1, -1), (0, -1), (-1, 0), (0, 0)],
-    ]
-
-    def _get_voxels_for_config(offsets: list[tuple[int, int]]) -> list[tuple[int, int, int]]:
-        """Get valid voxel coordinates for a configuration."""
-        voxels = []
-        for dx, dy in offsets:
-            x, y, z = cx + dx, cy + dy, cz
-            if 0 <= x < shape[0] and 0 <= y < shape[1] and 0 <= z < shape[2]:
-                voxels.append((x, y, z))
-        return voxels
-
-    def _calculate_v1_metric(voxels: list[tuple[int, int, int]]) -> float:
-        """Calculate average V1 component for the given voxels."""
-        if not voxels or v1_data is None:
-            return 0.0
-
-        component_idx = 2 if fiber_type == "proj" else 1  # Z for proj, Y for assoc
-        total = 0.0
-        for x, y, z in voxels:
-            total += abs(v1_data[x, y, z, component_idx])
-        return total / len(voxels)
-
-    # Select optimal configuration
-    if v1_data is not None:
-        best_config = None
-        best_metric = -1.0
-
-        for config in configurations:
-            voxels = _get_voxels_for_config(config)
-            if len(voxels) < 4:
-                continue  # Skip configs that go out of bounds
-            metric = _calculate_v1_metric(voxels)
-            if metric > best_metric:
-                best_metric = metric
-                best_config = config
-
-        # Fallback to first config if none are valid
-        if best_config is None:
-            best_config = configurations[0]
-    else:
-        # Default to first configuration (centroid at bottom-left)
-        best_config = configurations[0]
-
-    # Create mask with selected configuration
-    mask = np.zeros(shape, dtype=bool)
-    for dx, dy in best_config:
-        x, y, z = cx + dx, cy + dy, cz
-        if 0 <= x < shape[0] and 0 <= y < shape[1] and 0 <= z < shape[2]:
-            mask[x, y, z] = True
-
-    return mask
+    if shape_type not in _MASK_BUILDERS:
+        raise ValueError(f"Unknown ROI shape kind {shape_type!r}; expected one of {SHAPE_KINDS}")
+    builder = _MASK_BUILDERS[shape_type]
+    return builder(shape, center_voxel, size_mm, voxel_size)
 
 
 def find_mask_centroid(mask_data: np.ndarray) -> tuple[int, int, int] | None:
@@ -336,7 +281,7 @@ def adaptive_roi_pair_placement(
     fa_data: np.ndarray,
     shape: tuple[int, int, int],
     voxel_size: tuple[float, float, float],
-    radius_mm: float = 3.0,
+    size_mm: float,
     search_x: int = 3,
     search_y: int = 1,
     search_z: int = 2,
@@ -370,8 +315,8 @@ def adaptive_roi_pair_placement(
         Shape of the image volume
     voxel_size : tuple of float
         Voxel dimensions in mm
-    radius_mm : float
-        Sphere radius in millimeters (used for sphere shape)
+    size_mm : float
+        Shape size in millimeters: the sphere's radius or the square's side length
     search_x : int
         Search range in X direction (voxels), default 3
     search_y : int
@@ -385,7 +330,7 @@ def adaptive_roi_pair_placement(
         Maximum allowed Z-coordinate difference between proj and assoc ROIs (voxels).
         Default 1.
     shape_type : str
-        ROI shape type: "sphere", "squarev9", or "squarev4". Default "sphere".
+        ROI shape kind: "sphere" or "square". Default "sphere".
     l2_data : np.ndarray, optional
         Second eigenvalue data for radial asymmetry penalty.
     l3_data : np.ndarray, optional
@@ -427,12 +372,7 @@ def adaptive_roi_pair_placement(
                     continue
 
                 # Create mask and calculate quality
-                if shape_type == "sphere":
-                    mask = create_sphere_mask(shape, test_center, radius_mm, voxel_size)
-                elif shape_type == "squarev4":
-                    mask = create_square_v4_mask(shape, test_center, v1_data, "proj")
-                else:  # squarev9
-                    mask = create_square_v9_mask(shape, test_center)
+                mask = create_shape_mask(shape_type, shape, test_center, size_mm, voxel_size)
 
                 purity, _, _, score = calculate_roi_quality(
                     v1_data, fa_data, mask, "proj", l2_data, l3_data
@@ -460,12 +400,7 @@ def adaptive_roi_pair_placement(
                     continue
 
                 # Create mask and calculate quality
-                if shape_type == "sphere":
-                    mask = create_sphere_mask(shape, test_center, radius_mm, voxel_size)
-                elif shape_type == "squarev4":
-                    mask = create_square_v4_mask(shape, test_center, v1_data, "assoc")
-                else:  # squarev9
-                    mask = create_square_v9_mask(shape, test_center)
+                mask = create_shape_mask(shape_type, shape, test_center, size_mm, voxel_size)
 
                 purity, _, _, score = calculate_roi_quality(
                     v1_data, fa_data, mask, "assoc", l2_data, l3_data

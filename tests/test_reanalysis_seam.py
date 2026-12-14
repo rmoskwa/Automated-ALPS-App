@@ -223,12 +223,12 @@ def test_both_writes_one_csv_per_pass(tmp_path, monkeypatch):
 
     run_reanalysis(
         output_dir=str(tmp_path),
-        roi_shape=ROIShape(shape_type="squarev9"),
+        roi_shape=ROIShape(shape_type="square", length=6.0),
         roi_method="Both",
         alps_method="ALPS-LAB",
     )
 
-    assert csvs == ["alps_results_squarev9.csv", "alps_results_squarev9_adaptive.csv"]
+    assert csvs == ["alps_results_square6.csv", "alps_results_square6_adaptive.csv"]
 
 
 def test_both_results_are_distinguishable_by_pass(tmp_path, monkeypatch):
@@ -262,6 +262,19 @@ def test_unknown_roi_method_raises_before_touching_a_subject(tmp_path, monkeypat
         )
 
     assert calls == []
+
+
+# --- Shape naming follows the default collapse -------------------------------
+
+
+def test_default_sphere_names_the_bare_rois_token():
+    """The 2.5 mm default lands in ``rois/`` / ``alps_results.csv``."""
+    assert ROIShape(shape_type="sphere", sphere_radius=2.5).name == "rois"
+
+
+def test_three_mm_sphere_gets_an_explicit_token():
+    assert ROIShape(shape_type="sphere", sphere_radius=3.0).name == "sphere3"
+    assert ROIShape(shape_type="square", length=4.5).name == "square4p5"
 
 
 # --- CLI flags: parse, validation, defaults ---------------------------------

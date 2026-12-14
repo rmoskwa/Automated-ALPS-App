@@ -17,13 +17,17 @@ from ..processing.constants import (
     ROI_METHOD_OPTIONS,
     AdaptiveSearchConfig,
 )
+from ..processing.results_layout import DEFAULT_SPHERE_RADIUS
 from .validators import (
     SEARCH_MAX,
     SEARCH_MIN,
     SPHERE_RADIUS_MAX,
     SPHERE_RADIUS_MIN,
+    SQUARE_LENGTH_MAX,
+    SQUARE_LENGTH_MIN,
     validate_search_value,
     validate_sphere_radii,
+    validate_square_lengths,
 )
 
 EPILOG = """
@@ -31,28 +35,29 @@ Output naming:
   Standard placement: rois_{shape}/ and alps_results_{shape}.csv
   Adaptive placement: rois_{shape}_adaptive/ and alps_results_{shape}_adaptive.csv
   --roi-method Both writes both pairs, one per pass.
-  The default 3 mm sphere collapses to the bare rois/ and alps_results.csv.
+  The default 2.5 mm sphere collapses to the bare rois/ and alps_results.csv.
+  With no shape flag, the default sphere is reanalyzed.
 
 Examples:
   %(prog)s /path/to/output --sphere 3.0
       Reanalyze with 3mm radius spherical ROIs
 
-  %(prog)s /path/to/output --squarev9
-      Reanalyze with 3x3 voxel square ROIs (9 voxels)
+  %(prog)s /path/to/output --square 6.0
+      Reanalyze with 6mm single-slice square ROIs (3x3 voxels on 2mm data)
 
-  %(prog)s /path/to/output --squarev4
-      Reanalyze with 2x2 voxel square ROIs (4 voxels, V1-optimized)
+  %(prog)s /path/to/output --square 4.5,8
+      Reanalyze with 4.5mm and 8mm squares in one run
 
   %(prog)s /path/to/output --sphere 2.5 --roi-method Adaptive
       Reanalyze with 2.5mm spheres, adaptive placement only
 
-  %(prog)s /path/to/output --sphere 2,3,4
-      Reanalyze with 2mm, 3mm, and 4mm spheres in one run
+  %(prog)s /path/to/output --sphere 2,3,6
+      Reanalyze with 2mm, 3mm, and 6mm spheres in one run
 
-  %(prog)s /path/to/output --sphere 3 --squarev4
-      Reanalyze with both 3mm sphere and 2x2 square ROIs
+  %(prog)s /path/to/output --sphere 3 --square 6
+      Reanalyze with both 3mm sphere and 6mm square ROIs
 
-  %(prog)s /path/to/output --squarev9 --roi-method Standard --method ALPS-LAB
+  %(prog)s /path/to/output --square 6 --roi-method Standard --method ALPS-LAB
       Reanalyze with square ROIs, standard placement, and only ALPS-LAB
 """
 
@@ -75,18 +80,19 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help=(
             f"Create spherical ROIs with given radius/radii "
             f"({SPHERE_RADIUS_MIN}-{SPHERE_RADIUS_MAX} mm). "
-            f"Comma-separated for multiple (e.g., --sphere 2,3,4)"
+            f"Comma-separated for multiple (e.g., --sphere 2,3,6). "
+            f"With no shape flag, the default {DEFAULT_SPHERE_RADIUS} mm sphere is used."
         ),
     )
     parser.add_argument(
-        "--squarev9",
-        action="store_true",
-        help="Create 3x3 voxel square ROIs in the axial plane (9 voxels total)",
-    )
-    parser.add_argument(
-        "--squarev4",
-        action="store_true",
-        help="Create 2x2 voxel square ROIs in the axial plane (4 voxels, V1-optimized)",
+        "--square",
+        type=validate_square_lengths,
+        metavar="LENGTH[,LENGTH,...]",
+        help=(
+            f"Create single-slice square ROIs with the specified side length(s) "
+            f"({SQUARE_LENGTH_MIN}-{SQUARE_LENGTH_MAX} mm). "
+            f"Comma-separated for multiple (e.g., --square 4.5,6)."
+        ),
     )
 
     parser.add_argument(
@@ -177,16 +183,13 @@ def execute(args: argparse.Namespace) -> int:
     if args.sphere:
         for radius in args.sphere:
             roi_shapes.append(ROIShape(shape_type="sphere", sphere_radius=radius))
-    if args.squarev9:
-        roi_shapes.append(ROIShape(shape_type="squarev9"))
-    if args.squarev4:
-        roi_shapes.append(ROIShape(shape_type="squarev4"))
+    if args.square:
+        for length in args.square:
+            roi_shapes.append(ROIShape(shape_type="square", length=length))
 
+    # No shape flag: the default sphere, exactly as on ``run``.
     if not roi_shapes:
-        print(
-            "ERROR: At least one ROI shape must be specified (--sphere, --squarev9, or --squarev4)"
-        )
-        return 1
+        roi_shapes.append(ROIShape(shape_type="sphere", sphere_radius=DEFAULT_SPHERE_RADIUS))
 
     # Run reanalysis for each shape
     for roi_shape in roi_shapes:

@@ -13,10 +13,15 @@ so the three cannot drift apart.
 
 import argparse
 
-from ..processing.constants import ADAPTIVE_SEARCH_RANGE, ROI_SPHERE_RADIUS_RANGE
+from ..processing.constants import (
+    ADAPTIVE_SEARCH_RANGE,
+    ROI_SPHERE_RADIUS_RANGE,
+    ROI_SQUARE_LENGTH_RANGE,
+)
 
-# Sphere radius validation bounds, read from the engine's single source of truth.
+# Shape size validation bounds, read from the engine's single source of truth.
 SPHERE_RADIUS_MIN, SPHERE_RADIUS_MAX = ROI_SPHERE_RADIUS_RANGE
+SQUARE_LENGTH_MIN, SQUARE_LENGTH_MAX = ROI_SQUARE_LENGTH_RANGE
 
 # Adaptive search envelope bounds, from the same single source of truth the GUI
 # and the AdaptiveSearchConfig guard use, so the three cannot drift apart.
@@ -37,20 +42,30 @@ def validate_search_value(value: str) -> int:
     return parsed
 
 
-def validate_sphere_radii(value: str) -> list[float]:
-    """Validate comma-separated sphere radii are within allowed range."""
-    radii = []
+def _validate_sizes(value: str, noun: str, minimum: float, maximum: float) -> list[float]:
+    """Parse comma-separated mm sizes, each within ``minimum``-``maximum`` inclusive."""
+    sizes = []
     for part in value.split(","):
         part = part.strip()
         try:
-            radius = float(part)
+            size = float(part)
         except ValueError as err:
             raise argparse.ArgumentTypeError(f"invalid float value: '{part}'") from err
 
-        if radius < SPHERE_RADIUS_MIN or radius > SPHERE_RADIUS_MAX:
+        # Written as a positive range test so NaN (false in every comparison) fails.
+        if not minimum <= size <= maximum:
             raise argparse.ArgumentTypeError(
-                f"radius must be between {SPHERE_RADIUS_MIN} and {SPHERE_RADIUS_MAX} mm, "
-                f"got {radius}"
+                f"{noun} must be between {minimum} and {maximum} mm, got {size}"
             )
-        radii.append(radius)
-    return radii
+        sizes.append(size)
+    return sizes
+
+
+def validate_sphere_radii(value: str) -> list[float]:
+    """Validate comma-separated sphere radii are within allowed range."""
+    return _validate_sizes(value, "radius", SPHERE_RADIUS_MIN, SPHERE_RADIUS_MAX)
+
+
+def validate_square_lengths(value: str) -> list[float]:
+    """Validate comma-separated square side lengths are within allowed range."""
+    return _validate_sizes(value, "length", SQUARE_LENGTH_MIN, SQUARE_LENGTH_MAX)
