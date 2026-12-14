@@ -52,33 +52,35 @@ NIFTI_FILETYPES = [("NIfTI files", "*.nii *.nii.gz"), ("All files", "*.*")]
 
 JSON_FILETYPES = [("JSON files", "*.json"), ("All files", "*.*")]
 
-# Pipeline stages (standard mode)
-PIPELINE_STAGES = [
+# Sidebar navigation (PRD 0027): (page_id, label) per sidebar group, in display order.
+# Pages are never numbered. The synB0 toggle shows/hides the mode-dependent pages.
+SETUP_PAGES = [
     ("data", "Data Input"),
-    ("dwidenoise", "dwidenoise"),
-    ("mrdegibbs", "mrdegibbs"),
-    ("dwifslpreproc", "dwifslpreproc"),
-    ("dwi2tensor", "dwi2tensor"),
-    ("tensor2metric", "tensor2metric"),
-    ("registration", "Registration"),
+    ("synb0", "synB0-DISCO"),  # synB0 mode only: user provides the output directory
     ("roi", "ROI Placement"),
-    ("results", "Results"),
+    ("output_setup", "Output Setup"),
 ]
 
-# Pipeline stages (synB0-DISCO mode) - replaces dwifslpreproc with synB0 outputs + eddy
-# User runs synB0-DISCO externally and provides the output directory
-SYNB0_PIPELINE_STAGES = [
-    ("data", "Data Input"),
+RESULTS_PAGES = [
+    ("results", "Batch Results"),
+    ("results_viewing", "Results Viewing"),
+    ("quality_report", "Quality Report"),
+]
+
+# Advanced processing: one page per tool, in engine run order; defaults suit almost
+# every analysis, so the group starts collapsed.
+ADVANCED_PAGES = [
     ("dwidenoise", "dwidenoise"),
     ("mrdegibbs", "mrdegibbs"),
-    ("synb0", "synB0-DISCO"),  # User provides output directory
-    ("eddy", "Eddy"),  # Runs eddy with synB0 topup outputs
+    ("dwifslpreproc", "dwifslpreproc"),  # standard mode only
+    ("eddy", "Eddy"),  # synB0 mode only: runs eddy with synB0 topup outputs
     ("dwi2tensor", "dwi2tensor"),
     ("tensor2metric", "tensor2metric"),
     ("registration", "Registration"),
-    ("roi", "ROI Placement"),
-    ("results", "Results"),
 ]
+
+STANDARD_ONLY_PAGES = frozenset({"dwifslpreproc"})
+SYNB0_ONLY_PAGES = frozenset({"synb0", "eddy"})
 
 # CLI option definitions for dwidenoise
 # Format: (option_name, option_type, description, default_value)

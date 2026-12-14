@@ -694,21 +694,21 @@ class PipelineRunner:
         # Set up output paths
         self.state.setup_output_paths()
 
-        # Stage 1: Denoising (optional)
+        # Denoising (optional)
         if self.state.run_denoising:
             if not self.run_denoising():
                 return False
             if self.cancelled:
                 return False
 
-        # Stage 2: Gibbs ringing removal (optional)
+        # Gibbs ringing removal (optional)
         if self.state.run_degibbs:
             if not self.run_degibbs():
                 return False
             if self.cancelled:
                 return False
 
-        # Stage 3: Preprocessing (branching based on mode)
+        # Preprocessing (branching based on mode)
         if self.state.use_synb0:
             # synB0-DISCO mode: use pre-computed synB0 outputs + eddy
             self._log("Using synB0-DISCO preprocessing route...")
@@ -730,25 +730,25 @@ class PipelineRunner:
             if self.cancelled:
                 return False
 
-        # Stage 4: DTI fitting
+        # DTI fitting
         if not self.run_dti_fitting():
             return False
         if self.cancelled:
             return False
 
-        # Stage 5: Registration (FA to JHU template)
+        # Registration (FA to JHU template)
         if not self.run_registration():
             return False
         if self.cancelled:
             return False
 
-        # Stage 6: ROI Placement (transform templates to native space)
+        # ROI placement (transform templates to native space)
         if not self.run_roi_placement():
             return False
         if self.cancelled:
             return False
 
-        # Stage 7: ALPS calculation
+        # ALPS calculation
         if not self.run_alps_calculation():
             return False
 
