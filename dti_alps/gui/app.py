@@ -23,7 +23,7 @@ import queue
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -159,6 +159,66 @@ def _qt_name_filter(filetypes: list | None) -> str:
     if not filetypes:
         return "All files (*.*)"
     return ";;".join(f"{label} ({patterns})" for label, patterns in filetypes)
+
+
+# One line per option, shown under the ROI tab's method choices for the one selected.
+# Keys are the engine's closed vocabularies (ALPS_METHODS, ROI_METHOD_OPTIONS).
+_ALPS_METHOD_HINTS = {
+    "ALPS-LAB": "Uses the tensor diagonal (Dxx, Dyy, Dzz) in scanner axes.",
+    "ALPS-PAS": "Uses the eigenvalues, sorted by their eigenvector directions.",
+    "Both": "Calculates and reports ALPS-LAB and ALPS-PAS side by side.",
+}
+_ROI_METHOD_HINTS = {
+    "Standard": "Places each ROI at its template position.",
+    "Adaptive": "Searches around the template positions for the best-scoring ROI pair.",
+    "Both": "Runs Standard, then Adaptive, and reports both.",
+}
+
+
+class _SegmentedChoice(QWidget):
+    """
+    A row of exclusive toggle buttons: every option visible, the chosen one held down.
+
+    Used where a choice decides what the run produces (ALPS method, ROI method), so
+    the current answer reads at a glance instead of hiding in a closed combo box.
+    Speaks the slice of the ``QComboBox`` API the adapter reads — ``currentText``,
+    ``setCurrentText`` and ``currentTextChanged`` — so ``_combo`` reads it unchanged.
+    """
+
+    currentTextChanged = Signal(str)
+
+    def __init__(self, options: list[str], parent: QWidget | None = None):
+        super().__init__(parent)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+        self._buttons: dict[str, QPushButton] = {}
+        for option in options:
+            button = QPushButton(option)
+            button.setCheckable(True)
+            button.setMinimumWidth(84)
+            self._group.addButton(button)
+            self._buttons[option] = button
+            row.addWidget(button)
+        row.addStretch()
+        # The held-down option takes the platform's selection colour, so the current
+        # answer is unmistakable without bringing a new colour into the app.
+        self.setStyleSheet(
+            "QPushButton:checked {"
+            " background-color: palette(highlight); color: palette(highlighted-text); }"
+        )
+        self._group.buttonToggled.connect(
+            lambda button, checked: checked and self.currentTextChanged.emit(button.text())
+        )
+
+    def currentText(self) -> str:  # noqa: N802 - mirrors QComboBox
+        checked = self._group.checkedButton()
+        return checked.text() if checked is not None else ""
+
+    def setCurrentText(self, text: str) -> None:  # noqa: N802 - mirrors QComboBox
+        self._buttons[text].setChecked(True)
 
 
 class DTIALPSApplication(QMainWindow):
@@ -307,8 +367,8 @@ class DTIALPSApplication(QMainWindow):
             use_synb0=self._checked("synb0_check", False),
             synb0_output_dir_raw=self._txt("synb0_output_dir_edit", ""),
             fa_threshold=fa_threshold,
-            alps_method=self._combo("alps_method_combo", config.DEFAULT_ALPS_METHOD),
-            adaptive_roi_placement=self._combo("adaptive_roi_combo", config.DEFAULT_ROI_METHOD),
+            alps_method=self._combo("alps_method_choice", config.DEFAULT_ALPS_METHOD),
+            adaptive_roi_placement=self._combo("roi_method_choice", config.DEFAULT_ROI_METHOD),
             search_x=search["search_x"],
             search_y=search["search_y"],
             search_z=search["search_z"],
@@ -826,7 +886,7 @@ class DTIALPSApplication(QMainWindow):
         there to avoid implying it has an effect. Mirrors the established
         ``_on_synb0_toggle`` / ``_on_rpe_combo_change`` visibility idiom.
         """
-        method = self.adaptive_roi_combo.currentText()
+        method = self.roi_method_choice.currentText()
         self.adaptive_search_group.setVisible(method in {"Adaptive", "Both"})
 
     def _add_subject_folder(self):
@@ -1469,19 +1529,132 @@ class DTIALPSApplication(QMainWindow):
             self.synb0_validation_label.setStyleSheet("color: green;")
 
     def _create_roi_page(self):
+        """Stage 8: the method choices on the left, the ROI shapes and their preview right.
+
+        Left column decides what the run computes (ALPS method, ROI method and,
+        under it, the adaptive search it unlocks). Right column decides what each
+        ROI looks like, with the preview directly under the editor that drives it.
+        """
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.addWidget(QLabel("Configure parameters for ROI placement."))
+        intro = QLabel("Choose how ALPS is calculated and how the ROIs are placed.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
 
-        param_group = QGroupBox("ROI Placement Parameters")
-        params = QGridLayout(param_group)
+        columns = QHBoxLayout()
+        layout.addLayout(columns, 1)
+        left = QVBoxLayout()
+        right = QVBoxLayout()
+        columns.addLayout(left, 1)
+        columns.addLayout(right, 1)
 
-        # ROI shapes — an editor row (kind, size, Add) over the ROI shapes list
-        # (PRD 0025). Kinds, size keys and ranges all come from the engine's
-        # ROI_SHAPE_SIZES, so the editor cannot offer a size the engine rejects.
-        params.addWidget(QLabel("ROI Shapes:"), 0, 0, Qt.AlignLeft | Qt.AlignTop)
+        left.addWidget(self._build_roi_method_group())
+        left.addStretch()
+
+        right.addWidget(self._build_roi_shapes_group())
+        # The shape preview follows the editor's draft, live. Connected after the
+        # editor's own handlers so a kind change is re-ranged before it is drawn.
+        self.shape_preview = ShapePreviewPanel()
+        right.addWidget(self.shape_preview, 1)
+        self.roi_kind_combo.currentIndexChanged.connect(self._refresh_shape_preview)
+        self.roi_size_spin.valueChanged.connect(self._refresh_shape_preview)
+        self._refresh_shape_preview()
+
+        self._register_page("roi", page)
+
+    def _build_roi_method_group(self) -> QGroupBox:
+        """ALPS method, ROI method, and the adaptive search nested under the latter."""
+        group = QGroupBox("Method")
+        box = QVBoxLayout(group)
+        box.setSpacing(4)
+
+        box.addWidget(QLabel("ALPS method"))
+        self.alps_method_choice = _SegmentedChoice(config.ALPS_METHODS)
+        box.addWidget(self.alps_method_choice)
+        alps_desc = self._hint_label()
+        box.addWidget(alps_desc)
+        self.alps_method_choice.currentTextChanged.connect(
+            lambda m: alps_desc.setText(_ALPS_METHOD_HINTS[m])
+        )
+        self.alps_method_choice.setCurrentText(config.DEFAULT_ALPS_METHOD)
+        box.addSpacing(12)
+
+        box.addWidget(QLabel("ROI method"))
+        # Shown in run order (Standard runs first), not the constant's order.
+        self.roi_method_choice = _SegmentedChoice(
+            sorted(config.ROI_METHOD_OPTIONS, key=list(_ROI_METHOD_HINTS).index)
+        )
+        box.addWidget(self.roi_method_choice)
+        roi_desc = self._hint_label()
+        box.addWidget(roi_desc)
+        self.roi_method_choice.currentTextChanged.connect(
+            lambda m: roi_desc.setText(_ROI_METHOD_HINTS[m])
+        )
+        self.roi_method_choice.currentTextChanged.connect(self._on_roi_method_change)
+        box.addSpacing(8)
+
+        # Adaptive search envelope — five bounded spin boxes seeded from the
+        # AdaptiveSearchConfig defaults (PRD 0023), nested under the ROI method
+        # because only Adaptive / Both use it. Laid out as the two concepts it
+        # holds: how far each ROI may move, and how far the pair may disagree.
+        low, high = config.ADAPTIVE_SEARCH_RANGE
+        defaults = config.AdaptiveSearchConfig()
+        self.adaptive_search_group = QGroupBox("Adaptive search range (\u00b1 voxels)")
+        grid = QGridLayout(self.adaptive_search_group)
+        self.adaptive_search_spins: dict[str, QSpinBox] = {}
+        rows = [
+            (
+                "Search window",
+                "How far each ROI may move from its template position",
+                [
+                    ("X", "search_x", defaults.search_x),
+                    ("Y", "search_y", defaults.search_y),
+                    ("Z", "search_z", defaults.search_z),
+                ],
+            ),
+            (
+                "Pair offset",
+                "How far the association ROI may sit from the projection ROI",
+                [
+                    ("Y", "max_pair_y_offset", defaults.max_pair_y_offset),
+                    ("Z", "max_pair_z_offset", defaults.max_pair_z_offset),
+                ],
+            ),
+        ]
+        # Fixed axis columns (X=1, Y=2, Z=3) so the pair-offset Y and Z sit
+        # under the search-window Y and Z.
+        axis_column = {"X": 1, "Y": 2, "Z": 3}
+        for row, (label, tip, fields) in enumerate(rows):
+            row_label = QLabel(label)
+            row_label.setToolTip(tip)
+            grid.addWidget(row_label, row, 0)
+            for axis, field_name, default in fields:
+                cell = QHBoxLayout()
+                cell.setSpacing(4)
+                cell.addWidget(QLabel(axis))
+                spin = QSpinBox()
+                spin.setRange(low, high)
+                spin.setValue(default)
+                spin.setToolTip(f"{tip} along {axis}")
+                cell.addWidget(spin)
+                grid.addLayout(cell, row, axis_column[axis])
+                self.adaptive_search_spins[field_name] = spin
+        grid.setColumnStretch(4, 1)
+        box.addWidget(self.adaptive_search_group)
+
+        # Set last: the handler above toggles the group built just now.
+        self.roi_method_choice.setCurrentText(config.DEFAULT_ROI_METHOD)
+        return group
+
+    def _build_roi_shapes_group(self) -> QGroupBox:
+        """The ROI shapes editor + list (PRD 0025) and the FA threshold voxel filter."""
+        group = QGroupBox("ROI shapes")
+        box = QVBoxLayout(group)
+
+        # Editor row (kind, size, Add) over the ROI shapes list. Kinds, size keys
+        # and ranges all come from the engine's ROI_SHAPE_SIZES, so the editor
+        # cannot offer a size the engine rejects.
         editor_row = QHBoxLayout()
-        editor_row.setContentsMargins(0, 0, 0, 0)
         self.roi_kind_combo = QComboBox()
         for kind in config.ROI_SHAPE_SIZES:
             self.roi_kind_combo.addItem(kind.capitalize(), kind)
@@ -1495,15 +1668,14 @@ class DTIALPSApplication(QMainWindow):
         self.roi_add_btn = QPushButton("Add")
         editor_row.addWidget(self.roi_add_btn)
         editor_row.addStretch()
-        editor_container = QWidget()
-        editor_container.setLayout(editor_row)
-        params.addWidget(editor_container, 0, 1, 1, 2)
+        box.addLayout(editor_row)
 
+        box.addWidget(self._hint_label("The run places and reports every shape in this list."))
         self.roi_shapes_list = QListWidget()
         self.roi_shapes_list.setMinimumHeight(72)
-        self.roi_shapes_list.setMaximumHeight(120)
+        self.roi_shapes_list.setMaximumHeight(110)
         self.roi_shapes_list.setMaximumWidth(320)
-        params.addWidget(self.roi_shapes_list, 1, 1, 1, 2, Qt.AlignLeft)
+        box.addWidget(self.roi_shapes_list)
 
         self.roi_kind_combo.currentIndexChanged.connect(self._on_roi_kind_change)
         self.roi_size_spin.valueChanged.connect(self._refresh_roi_add_state)
@@ -1515,84 +1687,26 @@ class DTIALPSApplication(QMainWindow):
         self._refresh_roi_shapes_list()
 
         # FA threshold — bounded spin box (Decision 10).
-        params.addWidget(QLabel("FA Threshold:"), 2, 0, Qt.AlignLeft)
+        fa_row = QHBoxLayout()
+        fa_row.addWidget(QLabel("FA threshold"))
         self.fa_threshold_spin = QDoubleSpinBox()
         self.fa_threshold_spin.setRange(0.0, 1.0)
         self.fa_threshold_spin.setSingleStep(0.05)
         self.fa_threshold_spin.setValue(config.FA_THRESHOLD)
-        params.addWidget(self.fa_threshold_spin, 2, 1, Qt.AlignLeft)
-        fa_desc = QLabel("Minimum FA value for ROI voxels (filters out CSF)")
-        fa_desc.setStyleSheet("color: gray;")
-        fa_desc.setWordWrap(True)
-        params.addWidget(fa_desc, 2, 2, Qt.AlignLeft)
+        fa_row.addWidget(self.fa_threshold_spin)
+        fa_row.addWidget(self._hint_label("ROI voxels below this FA are dropped (filters out CSF)"))
+        fa_row.addStretch()
+        box.addSpacing(6)
+        box.addLayout(fa_row)
+        return group
 
-        # ALPS method
-        params.addWidget(QLabel("ALPS Method:"), 3, 0, Qt.AlignLeft)
-        self.alps_method_combo = QComboBox()
-        self.alps_method_combo.addItems(config.ALPS_METHODS)
-        self.alps_method_combo.setCurrentText(config.DEFAULT_ALPS_METHOD)
-        params.addWidget(self.alps_method_combo, 3, 1, Qt.AlignLeft)
-        alps_desc = QLabel("ALPS-LAB: tensor diagonal, ALPS-PAS: eigenvector-sorted eigenvalues")
-        alps_desc.setStyleSheet("color: gray;")
-        alps_desc.setWordWrap(True)
-        params.addWidget(alps_desc, 3, 2, Qt.AlignLeft)
-
-        # ROI method
-        params.addWidget(QLabel("ROI Method:"), 4, 0, Qt.AlignLeft)
-        self.adaptive_roi_combo = QComboBox()
-        self.adaptive_roi_combo.addItems(config.ROI_METHOD_OPTIONS)
-        self.adaptive_roi_combo.setCurrentText(config.DEFAULT_ROI_METHOD)
-        self.adaptive_roi_combo.currentTextChanged.connect(self._on_roi_method_change)
-        params.addWidget(self.adaptive_roi_combo, 4, 1, Qt.AlignLeft)
-        params.setColumnStretch(2, 1)
-
-        # Two columns (PRD 0025, Decision 16): the controls on the left, the
-        # shape preview they drive on the right.
-        columns = QHBoxLayout()
-        left = QVBoxLayout()
-        columns.addLayout(left, 3)
-        layout.addLayout(columns, 1)
-        left.addWidget(param_group)
-
-        # Adaptive search envelope — five bounded spin boxes seeded from the
-        # AdaptiveSearchConfig defaults (PRD 0023). Visible only for the methods
-        # that actually run the adaptive search (Adaptive / Both). Replaces the
-        # old static description label, which advertised a wrong ±2 Y value.
-        low, high = config.ADAPTIVE_SEARCH_RANGE
-        defaults = config.AdaptiveSearchConfig()
-        self.adaptive_search_group = QGroupBox("Adaptive Search Range")
-        search_grid = QGridLayout(self.adaptive_search_group)
-        self.adaptive_search_spins: dict[str, QSpinBox] = {}
-        search_fields = [
-            ("search_x", "Search X (±voxels):", defaults.search_x),
-            ("search_y", "Search Y (±voxels):", defaults.search_y),
-            ("search_z", "Search Z (±voxels):", defaults.search_z),
-            ("max_pair_y_offset", "Pair Y Offset (±):", defaults.max_pair_y_offset),
-            ("max_pair_z_offset", "Pair Z Offset (±):", defaults.max_pair_z_offset),
-        ]
-        for row, (field_name, label, default) in enumerate(search_fields):
-            search_grid.addWidget(QLabel(label), row, 0, Qt.AlignLeft)
-            spin = QSpinBox()
-            spin.setRange(low, high)
-            spin.setSingleStep(1)
-            spin.setValue(default)
-            search_grid.addWidget(spin, row, 1, Qt.AlignLeft)
-            self.adaptive_search_spins[field_name] = spin
-        search_grid.setColumnStretch(2, 1)
-        left.addWidget(self.adaptive_search_group)
-        left.addStretch()
-        # Sync initial visibility to the default ROI method (Both -> visible).
-        self._on_roi_method_change()
-
-        # The shape preview follows the editor's draft, live. Connected after the
-        # editor's own handlers so a kind change is re-ranged before it is drawn.
-        self.shape_preview = ShapePreviewPanel()
-        columns.addWidget(self.shape_preview, 2)
-        self.roi_kind_combo.currentIndexChanged.connect(self._refresh_shape_preview)
-        self.roi_size_spin.valueChanged.connect(self._refresh_shape_preview)
-        self._refresh_shape_preview()
-
-        self._register_page("roi", page)
+    @staticmethod
+    def _hint_label(text: str = "") -> QLabel:
+        """A grey, wrapping explanatory line under or beside a control."""
+        label = QLabel(text)
+        label.setStyleSheet("color: gray;")
+        label.setWordWrap(True)
+        return label
 
     # --- ROI shapes editor + list (PRD 0025) ----------------------------- #
     def _roi_draft(self) -> RoiShape:
