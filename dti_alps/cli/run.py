@@ -284,8 +284,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
     stages = parser.add_argument_group("stages")
-    stages.add_argument("--no-denoise", action="store_true", help="Skip dwidenoise (stage 2)")
-    stages.add_argument("--no-degibbs", action="store_true", help="Skip mrdegibbs (stage 3)")
+    stages.add_argument("--no-denoise", action="store_true", help="Skip dwidenoise")
+    stages.add_argument("--no-degibbs", action="store_true", help="Skip mrdegibbs")
 
     roi = parser.add_argument_group("ROI / ALPS")
     roi.add_argument(

@@ -70,7 +70,7 @@ class TestMrtrixCheck:
     def test_commands_the_old_list_omitted_are_now_checked(self, fake_path, cmd):
         """
         b0 extraction and the registration backend invoke all four. Omitting
-        them meant preflight passed and the run died at stage 7 instead.
+        them meant preflight passed and the run died at registration instead.
         """
         fake_path(*[c for c in ALL_MRTRIX if c != cmd])
 

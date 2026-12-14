@@ -90,27 +90,27 @@ class PipelineState:
     Holds all input parameters and intermediate results for the DTI-ALPS pipeline.
     """
 
-    # Stage 1: Input files
+    # Input files
     dwi_path: str | None = None
     bvecs_path: str | None = None
     bvals_path: str | None = None
     reverse_pe_path: str | None = None
     json_sidecar_path: str | None = None
 
-    # Stage 2: Denoising parameters
+    # Denoising parameters
     run_denoising: bool = True
     dwidenoise_options: dict[str, Any] = field(default_factory=dict)
 
-    # Stage 3: Gibbs ringing removal parameters
+    # Gibbs ringing removal parameters
     run_degibbs: bool = True
     mrdegibbs_options: dict[str, Any] = field(default_factory=dict)
 
-    # Stage 4: Preprocessing parameters (core)
+    # Preprocessing parameters (core)
     pe_direction: str = DEFAULT_PE_DIRECTION
     readout_time: float = DEFAULT_READOUT_TIME
     rpe_scheme: str = DEFAULT_RPE_SCHEME
 
-    # Stage 4: dwifslpreproc CLI options dict
+    # Preprocessing: dwifslpreproc CLI options dict
     # Keys are option names (e.g., "-eddy_mask"), values are option values or True for flags
     dwifslpreproc_options: dict[str, Any] = field(default_factory=dict)
 
@@ -123,20 +123,20 @@ class PipelineState:
     synb0_output_dir: str | None = None  # Path to synB0 OUTPUTS directory
     synb0_eddy_options: dict[str, Any] = field(default_factory=dict)  # Eddy options for synB0 mode
 
-    # Stage 3: dwi2tensor CLI options dict
+    # DTI fitting: dwi2tensor CLI options dict
     dwi2tensor_options: dict[str, Any] = field(default_factory=dict)
 
     # Legacy DTI fitting parameters
     dti_mask_path: str | None = None
 
-    # Stage 6: tensor2metric CLI options dict
+    # DTI fitting: tensor2metric CLI options dict
     tensor2metric_options: dict[str, Any] = field(default_factory=dict)
 
-    # Stage 7: Registration parameters (FSL FLIRT/FNIRT)
+    # Registration parameters (FSL FLIRT/FNIRT)
     flirt_options: dict[str, Any] = field(default_factory=dict)
     fnirt_options: dict[str, Any] = field(default_factory=dict)
 
-    # Stage 8: ROI placement parameters
+    # ROI placement parameters
     # ROI shapes to create - geometry dicts: a 'type' plus that kind's size in mm
     # e.g., [{'type': 'sphere', 'radius': 2.5}, {'type': 'square', 'length': 6.0}]
     roi_shapes: list[dict[str, Any]] = field(

@@ -348,7 +348,7 @@ def build_tensor2metric_alps_pas_cmds(state: "PipelineState") -> list[list[str]]
 
 # --- Preflight --------------------------------------------------------------
 # What the engine actually invokes, so a missing tool surfaces in the first
-# second rather than three hours into stage 7. The lists below are the commands
+# second rather than three hours into registration. The lists below are the commands
 # this codebase issues *directly* -- not the ones a wrapper calls internally --
 # because those are what must resolve on PATH for our own subprocess calls.
 

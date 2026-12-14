@@ -1529,7 +1529,7 @@ class DTIALPSApplication(QMainWindow):
             self.synb0_validation_label.setStyleSheet("color: green;")
 
     def _create_roi_page(self):
-        """Stage 8: the method choices on the left, the ROI shapes and their preview right.
+        """ROI Placement page: the method choices on the left, the ROI shapes and their preview right.
 
         Left column decides what the run computes (ALPS method, ROI method and,
         under it, the adaptive search it unlocks). Right column decides what each
