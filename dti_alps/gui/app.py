@@ -18,9 +18,11 @@ Scope): the sidebar stage buttons do not recolor during a run (status coloring
 dropped, Decision 6), and there is a working Cancel button (Decision 7).
 """
 
+import html
 import os
 import queue
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -61,6 +63,15 @@ from ..processing.discovery import (
     discover_with_subdir_fallback,
     new_unique_runs,
 )
+from ..processing.fitted_maps import (
+    AMBIGUOUS,
+    FOUND,
+    MISSING,
+    FittedMapsError,
+    check_fitted_run,
+    inspect_fitted_maps,
+    output_enters_fitted_folder,
+)
 from ..processing.messages import Log
 from ..processing.pipeline import (
     BatchRunner,
@@ -78,19 +89,29 @@ from ..processing.run_log import LogFileSink, format_log_line
 from ..processing.validators import validate_runnable, validate_synb0_output_dir
 from . import config
 from .form_model import (
+    CHECK_NOTE,
+    CHECK_PROBLEM,
     DEFAULT_ROI_SHAPES,
     NAV_DATA_INPUT,
     NAV_NONE,
     NAV_ROI,
     NAV_SYNB0,
     ROI_EDITOR_START_SIZES,
+    Blocker,
+    FittedStart,
     FormState,
     OptionState,
+    Readiness,
     RoiShape,
     build_batch_state,
     collect_output_config,
     compute_blockers,
     compute_readiness,
+    fitted_checklist,
+    fitted_subjects,
+    hidden_pages,
+    is_fitted,
+    preflight_query,
 )
 from .report_model import (
     FolderScan,
@@ -130,6 +151,23 @@ QPushButton:disabled { background-color: #cccccc; color: #666666; }
 _STRIP_TODO_COLOR = "#b8860b"  # amber — outstanding, not alarming
 _STRIP_READY_COLOR = "#4a9f4a"  # green — go
 _STRIP_RUNNING_COLOR = "#666666"  # muted — see Console
+
+# The app opens on the raw start point every launch (PRD 0028): the selector is
+# never persisted in the user configuration.
+_START_FROM_DEFAULT_LABEL = next(
+    label for label, value in config.START_FROM_LABELS.items() if value == config.START_FROM_RAW
+)
+
+# Fitted-maps checklist row status -> (marker, colour). The wording and the
+# status come from ``form_model.fitted_checklist``; a row that blocks Run takes
+# the strip's to-do amber, since each one is also a to-do row there.
+_CHECKLIST_STYLES = {
+    FOUND: ("&#10003;", _STRIP_READY_COLOR),
+    MISSING: ("&#9675;", _STRIP_TODO_COLOR),
+    AMBIGUOUS: ("&#9675;", _STRIP_TODO_COLOR),
+    CHECK_PROBLEM: ("&#9675;", _STRIP_TODO_COLOR),
+    CHECK_NOTE: ("&nbsp;&nbsp;", _STRIP_RUNNING_COLOR),
+}
 
 # Console-tree status tag -> foreground colour, mirroring the Tk viewer's
 # ``tag_configure`` map (Decision 8).
@@ -270,8 +308,8 @@ class DTIALPSApplication(QMainWindow):
         self.subject_files_list: list[SubjectFiles] = []
         self.batch_state: BatchState | None = None
 
-        # use_synb0 -> the engine commands missing on PATH; see _missing_tools.
-        self._preflight_cache: dict[bool, tuple[str, ...]] = {}
+        # preflight arguments -> the engine commands missing on PATH; see _missing_tools.
+        self._preflight_cache: dict[tuple[bool, str, bool], tuple[str, ...]] = {}
 
         # Quality Report page state (PRD 0022). Its own model, worker, queue, and
         # cancel event — a channel wholly separate from the pipeline's, so a
@@ -324,6 +362,10 @@ class DTIALPSApplication(QMainWindow):
     def _combo(self, name: str, default: str) -> str:
         w = getattr(self, name, None)
         return w.currentText() if w is not None else default
+
+    def _start_from(self) -> str:
+        """The selector's start point, as the protocol's ``start_from`` value."""
+        return config.START_FROM_LABELS[self._combo("start_from_choice", _START_FROM_DEFAULT_LABEL)]
 
     def _form_state(self) -> FormState:
         """
@@ -378,39 +420,74 @@ class DTIALPSApplication(QMainWindow):
             output_dir=self._txt("output_dir_edit", ""),
             staging_enabled=self._checked("staging_enabled_check", False),
             staging_dir_raw=self._txt("staging_dir_edit", ""),
+            start_from=self._start_from(),
+            fitted_dir_raw=self._txt("fitted_dir_edit", ""),
+            id_depth=self.id_depth_spin.value(),
             roi_shapes=tuple(self.roi_shapes),
             output_flags=output_flags,
             cli_options=cli_options,
         )
 
-    def _missing_tools(self, use_synb0: bool) -> tuple[str, ...]:
-        """
-        The engine commands not on PATH for this route, probed once per route.
+    def _run_subjects(self, form_state: FormState) -> list[SubjectFiles]:
+        """The run's subjects: the discovered list, or the one fitted-maps folder."""
+        if is_fitted(form_state):
+            return fitted_subjects(form_state)
+        return self.subject_files_list
 
-        Cached because this runs on every keystroke that touches the form, and a
-        probe is ~15 ``shutil.which`` calls. PATH is fixed for the life of the
-        process, so a stale answer is not reachable -- but the two routes need
-        separate answers (the synB0 route drops ``dwifslpreproc`` and adds
-        ``eddy``), hence a dict rather than one value.
+    def _fitted_start(self, form_state: FormState) -> FittedStart | None:
         """
-        if use_synb0 not in self._preflight_cache:
+        Ask the engine about the fitted-maps folder; None off the fitted start
+        point or before a folder is chosen.
+
+        Not cached: the folder's contents can change under the app (the user
+        fixes what the checklist reports), and inspection reads only names and
+        headers. Any form change, or the Re-check button, asks again.
+        """
+        subjects = fitted_subjects(form_state) if is_fitted(form_state) else []
+        if not subjects:
+            return None
+        folder = form_state.fitted_dir_raw
+        return FittedStart(
+            inspection=inspect_fitted_maps(folder, form_state.alps_method),
+            output_refused=output_enters_fitted_folder(
+                form_state.output_dir, folder, subjects[0].subject_id
+            ),
+        )
+
+    def _missing_tools(self, query: tuple[bool, str, bool]) -> tuple[str, ...]:
+        """
+        The engine commands not on PATH for this run, probed once per question.
+
+        ``query`` is ``form_model.preflight_query``: the route, the start point
+        and whether a warp is reused. Cached because this runs on every
+        keystroke that touches the form, and a probe is ~15 ``shutil.which``
+        calls. PATH is fixed for the life of the process, so a stale answer is
+        not reachable -- but each question needs its own answer (the synB0 route
+        drops ``dwifslpreproc`` and adds ``eddy``; an ROI-only run needs only the
+        registration tools), hence a dict rather than one value.
+        """
+        if query not in self._preflight_cache:
             from ..processing.commands import preflight
 
-            self._preflight_cache[use_synb0] = tuple(preflight(use_synb0))
-        return self._preflight_cache[use_synb0]
+            self._preflight_cache[query] = tuple(preflight(*query))
+        return self._preflight_cache[query]
 
     def _update_run_button_state(self):
         """Enable/disable the Run button and refresh the readiness strip."""
         form_state = self._form_state()
+        subjects = self._run_subjects(form_state)
+        fitted = self._fitted_start(form_state)
         # Preflight gates Run the same way it gates ``dti-alps run`` (exit 3):
         # without it a missing fnirt only surfaces as a stage-7 failure, hours
         # into a batch.
-        missing_tools = self._missing_tools(form_state.use_synb0)
-        readiness = compute_readiness(form_state, self.subject_files_list, missing_tools)
+        missing_tools = self._missing_tools(preflight_query(form_state, fitted))
+        readiness = compute_readiness(form_state, subjects, missing_tools, fitted)
+        blockers = compute_blockers(form_state, subjects, missing_tools, fitted)
         # While a run is in flight, Run stays disabled regardless of readiness.
         running = self.worker is not None and self.worker.is_alive()
         self.run_btn.setEnabled(readiness.can_run and not running)
-        self._update_readiness_strip(readiness, running, missing_tools)
+        self._update_readiness_strip(readiness, running, blockers)
+        self._refresh_fitted_panel(form_state, subjects, fitted)
         # The copyable command mirrors the same paths, so it refreshes on the
         # same signal the Run button does rather than needing its own wiring.
         self._refresh_equivalent_command()
@@ -476,7 +553,9 @@ class DTIALPSApplication(QMainWindow):
         label.setStyleSheet(f"color: {color};")
         return label
 
-    def _update_readiness_strip(self, readiness, running: bool, missing_tools=()):
+    def _update_readiness_strip(
+        self, readiness: Readiness | None, running: bool, blockers: Sequence[Blocker] = ()
+    ):
         """Rebuild the strip for the current run/ready/blocked state."""
         self._clear_readiness_strip()
 
@@ -486,12 +565,9 @@ class DTIALPSApplication(QMainWindow):
             )
             return
 
-        blockers = compute_blockers(self._form_state(), self.subject_files_list, missing_tools)
         if not blockers:
-            n = len(self.subject_files_list)
-            noun = "subject" if n == 1 else "subjects"
             self.readiness_strip_layout.addWidget(
-                self._strip_label(f"&#10003; Ready to run {n} {noun}", _STRIP_READY_COLOR)
+                self._strip_label(f"&#10003; {readiness.ready_text}", _STRIP_READY_COLOR)
             )
             return
 
@@ -638,9 +714,13 @@ class DTIALPSApplication(QMainWindow):
         self.advanced_toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
 
     def _apply_mode_pages(self):
-        """Show only the current mode's entries (synB0-DISCO/Eddy vs dwifslpreproc)."""
-        use_synb0 = self._checked("synb0_check", False)
-        hidden = config.STANDARD_ONLY_PAGES if use_synb0 else config.SYNB0_ONLY_PAGES
+        """
+        Show only the entries that affect this run (``form_model.hidden_pages``).
+
+        Only the nav entries hide; the pages stay resident with their widget
+        values, so switching mode or start point back restores them.
+        """
+        hidden = hidden_pages(self._form_state())
         for page_id, btn in self.nav_buttons.items():
             btn.setVisible(page_id not in hidden)
         if self.current_page in hidden:
@@ -676,6 +756,18 @@ class DTIALPSApplication(QMainWindow):
         """Create the batch data-input page (subjects + common params + output)."""
         page = QWidget()
         layout = QVBoxLayout(page)
+
+        # --- Start point (PRD 0028) --------------------------------------- #
+        start_row = QHBoxLayout()
+        start_row.addWidget(QLabel("Start from:"))
+        self.start_from_choice = _SegmentedChoice(list(config.START_FROM_LABELS))
+        self.start_from_choice.setCurrentText(_START_FROM_DEFAULT_LABEL)
+        self.start_from_choice.currentTextChanged.connect(self._on_start_from_change)
+        start_row.addWidget(self.start_from_choice, stretch=1)
+        layout.addLayout(start_row)
+
+        # Shown only on the raw start point; hidden widgets keep their values.
+        self._raw_only_widgets: list[QWidget] = []
 
         # --- Subject folders ---------------------------------------------- #
         folders_group = QGroupBox("Subject Folders")
@@ -741,6 +833,11 @@ class DTIALPSApplication(QMainWindow):
         folders_layout.addLayout(btn_row)
 
         layout.addWidget(folders_group, stretch=1)
+        self._raw_only_widgets.append(folders_group)
+
+        self.fitted_group = self._build_fitted_group()
+        self.fitted_group.setVisible(False)
+        layout.addWidget(self.fitted_group, stretch=1)
 
         # --- Common parameters -------------------------------------------- #
         params_group = QGroupBox("Common Parameters")
@@ -789,6 +886,7 @@ class DTIALPSApplication(QMainWindow):
         params.addWidget(synb0_desc, 3, 2, 1, 3, Qt.AlignLeft)
 
         layout.addWidget(params_group)
+        self._raw_only_widgets.append(params_group)
 
         # --- Output ------------------------------------------------------- #
         out_group = QGroupBox("Output")
@@ -811,7 +909,8 @@ class DTIALPSApplication(QMainWindow):
         staging_desc.setStyleSheet("color: gray;")
         out.addWidget(staging_desc, 2, 0, 1, 3, Qt.AlignLeft)
 
-        out.addWidget(QLabel("Staging Directory:"), 3, 0, Qt.AlignLeft)
+        staging_dir_label = QLabel("Staging Directory:")
+        out.addWidget(staging_dir_label, 3, 0, Qt.AlignLeft)
         self.staging_dir_edit = QLineEdit()
         self.staging_dir_edit.setEnabled(False)
         out.addWidget(self.staging_dir_edit, 3, 1)
@@ -824,10 +923,108 @@ class DTIALPSApplication(QMainWindow):
         staging_note.setStyleSheet("color: gray;")
         out.addWidget(staging_note, 4, 1, Qt.AlignLeft)
         out.setColumnStretch(1, 1)
+        self._raw_only_widgets += [
+            self.staging_enabled_check,
+            staging_desc,
+            staging_dir_label,
+            self.staging_dir_edit,
+            self.staging_dir_browse_btn,
+            staging_note,
+        ]
 
         layout.addWidget(out_group)
 
         self._register_page("data", page)
+
+    def _build_fitted_group(self) -> QGroupBox:
+        """The fitted start point's input: one folder field and its checklist."""
+        group = QGroupBox("Fitted-Maps Folder")
+        box = QVBoxLayout(group)
+
+        instructions = QLabel(
+            "Choose one subject's folder of DTI-fitting output. Files are found by the "
+            "end of their name: *_FA.nii.gz, *_tensor.nii.gz and *_V1.nii.gz, plus "
+            "*_L2, *_L3, *_V2 and *_V3 (.nii.gz) when the ALPS method is ALPS-PAS or "
+            "Both. The tensor must be in MRtrix component order (D11, D22, D33, D12, "
+            "D13, D23); FSL dtifit order is not read. Registration reuses "
+            "registration/*_jhu2subject_warp_coef.nii.gz when the folder has one; "
+            "otherwise it runs, and needs *_dwi_preproc.nii.gz, *_bvecs_preproc and "
+            "*_bvals_preproc. The folder is only read: results go to the output directory."
+        )
+        instructions.setWordWrap(True)
+        box.addWidget(instructions)
+
+        row = QHBoxLayout()
+        self.fitted_dir_edit = QLineEdit()
+        self.fitted_dir_edit.textChanged.connect(self._update_run_button_state)
+        row.addWidget(self.fitted_dir_edit, stretch=1)
+        browse = QPushButton("Browse...")
+        browse.clicked.connect(self._browse_fitted_dir)
+        row.addWidget(browse)
+        recheck = QPushButton("Re-check")
+        recheck.setToolTip("Look at the folder again after changing its contents.")
+        recheck.clicked.connect(self._update_run_button_state)
+        row.addWidget(recheck)
+        box.addLayout(row)
+
+        id_row = QHBoxLayout()
+        self.fitted_subject_label = QLabel()
+        id_row.addWidget(self.fitted_subject_label, stretch=1)
+        # One ID-depth rule for both start points: this spinner and the subject
+        # list's mirror each other, and the form reads the latter.
+        id_row.addWidget(QLabel("ID depth:"))
+        self.fitted_id_depth_spin = QSpinBox()
+        self.fitted_id_depth_spin.setRange(
+            self.id_depth_spin.minimum(), self.id_depth_spin.maximum()
+        )
+        self.fitted_id_depth_spin.setValue(self.id_depth_spin.value())
+        self.fitted_id_depth_spin.setToolTip(self.id_depth_spin.toolTip())
+        self.fitted_id_depth_spin.valueChanged.connect(self.id_depth_spin.setValue)
+        self.id_depth_spin.valueChanged.connect(self.fitted_id_depth_spin.setValue)
+        id_row.addWidget(self.fitted_id_depth_spin)
+        box.addLayout(id_row)
+
+        self.fitted_checklist_layout = QVBoxLayout()
+        self.fitted_checklist_layout.setSpacing(2)
+        box.addLayout(self.fitted_checklist_layout)
+        box.addStretch()
+        return group
+
+    def _browse_fitted_dir(self):
+        """Open a directory browser for the fitted-maps folder."""
+        user_config = get_user_config()
+        initial_dir = user_config.get_initial_dir(UserConfig.KEY_SUBJECT_FOLDER)
+        path = QFileDialog.getExistingDirectory(self, "Select Fitted-Maps Folder", initial_dir)
+        if path:
+            self.fitted_dir_edit.setText(path)
+            user_config.set_from_path(UserConfig.KEY_SUBJECT_FOLDER, path)
+
+    def _on_start_from_change(self):
+        """Swap Data Input's input section and the sidebar for the chosen start point."""
+        fitted = self._start_from() == config.START_FROM_FITTED
+        for widget in self._raw_only_widgets:
+            widget.setVisible(not fitted)
+        self.fitted_group.setVisible(fitted)
+        self._apply_mode_pages()
+        self._update_run_button_state()
+
+    def _refresh_fitted_panel(
+        self, form_state: FormState, subjects: list[SubjectFiles], fitted: FittedStart | None
+    ) -> None:
+        """Redraw the subject id and checklist of the fitted-maps folder."""
+        if not is_fitted(form_state):
+            return
+        self.fitted_subject_label.setText(
+            f"Subject ID: {subjects[0].subject_id}" if subjects else "No folder chosen."
+        )
+        self._clear_layout(self.fitted_checklist_layout)
+        for row in fitted_checklist(fitted):
+            marker, color = _CHECKLIST_STYLES[row.status]
+            label = QLabel(f"{marker} {html.escape(row.text)}")
+            label.setTextFormat(Qt.RichText)
+            label.setWordWrap(True)
+            label.setStyleSheet(f"color: {color};")
+            self.fitted_checklist_layout.addWidget(label)
 
     # --- Data-input handlers --------------------------------------------- #
     def _on_pe_auto_change(self):
@@ -1558,6 +1755,8 @@ class DTIALPSApplication(QMainWindow):
             lambda m: alps_desc.setText(_ALPS_METHOD_HINTS[m])
         )
         self.alps_method_choice.setCurrentText(config.DEFAULT_ALPS_METHOD)
+        # The ALPS method decides which fitted maps an ROI-only run requires.
+        self.alps_method_choice.currentTextChanged.connect(self._update_run_button_state)
         box.addSpacing(12)
 
         box.addWidget(QLabel("ROI method"))
@@ -1904,6 +2103,9 @@ class DTIALPSApplication(QMainWindow):
             return
 
         folders = list(dict.fromkeys(s.folder_path for s in self.subject_files_list))
+        # Read from the widgets, not a full form snapshot: this also runs while
+        # the pages are still being built.
+        fitted = self._start_from() == config.START_FROM_FITTED
         self.equivalent_command_field.setText(
             equivalent_command(
                 folders,
@@ -1912,6 +2114,7 @@ class DTIALPSApplication(QMainWindow):
                 # Without the depth the pasted command would re-derive different
                 # subject ids than the ones on screen.
                 self.id_depth_spin.value(),
+                fitted_dir=self.fitted_dir_edit.text() if fitted else None,
             )
         )
 
@@ -2373,11 +2576,15 @@ class DTIALPSApplication(QMainWindow):
         """Start batch pipeline execution."""
         # Pre-flight validation (first-failure-wins); adapter owns dialog phrasing.
         output_dir = self.output_dir_edit.text()
+        form_state = self._form_state()
+        subjects = self._run_subjects(form_state)
         ok, kind, invalid_ids = validate_runnable(
-            self.subject_files_list, output_dir, self.roi_shapes
+            subjects, output_dir, self.roi_shapes, form_state.start_from
         )
         if not ok:
-            if kind == "no_subjects":
+            if kind == "no_subjects" and is_fitted(form_state):
+                QMessageBox.critical(self, "Validation Error", "No fitted-maps folder chosen.")
+            elif kind == "no_subjects":
                 QMessageBox.critical(self, "Validation Error", "No subject folders added.")
             elif kind == "invalid_subjects":
                 names = ", ".join(invalid_ids[:5])
@@ -2397,7 +2604,17 @@ class DTIALPSApplication(QMainWindow):
                 )
             return
 
-        self.batch_state = build_batch_state(self._form_state(), self.subject_files_list)
+        batch_state = build_batch_state(form_state, subjects)
+        if is_fitted(form_state):
+            # The same refusal the batch route and the CLI make, here so it is a
+            # dialog before anything starts rather than a failed worker.
+            try:
+                check_fitted_run(batch_state.config, subjects[0].subject_id)
+            except FittedMapsError as e:
+                QMessageBox.critical(self, "Validation Error", str(e))
+                self._update_run_button_state()
+                return
+        self.batch_state = batch_state
 
         # Disable Run, arm Cancel, flip the strip to its running line.
         self.run_btn.setEnabled(False)
@@ -2408,7 +2625,7 @@ class DTIALPSApplication(QMainWindow):
         # Clear log and console tree, then seed the tree with the subjects.
         self.log_text.clear()
         self.console_tree.clear()
-        for subject_files in self.subject_files_list:
+        for subject_files in subjects:
             QTreeWidgetItem(self.console_tree, [subject_files.subject_id, "Pending"])
 
         # No stage-button reset (status coloring dropped, Decision 6).
@@ -2417,15 +2634,13 @@ class DTIALPSApplication(QMainWindow):
 
         self.result_queue = queue.Queue()
         self.cancel_event = threading.Event()
-        self.result_model = ResultModel([s.subject_id for s in self.subject_files_list])
+        self.result_model = ResultModel([s.subject_id for s in subjects])
 
         # Compose the engine's log sink around the queue: every message still
         # reaches the console, and Log lines are additionally filed. The sink
         # announces the log through the same stream, so the notice lands in the
         # console like any other line.
-        self.log_sink = LogFileSink(
-            output_dir, collect_output_config(self._form_state().output_flags)
-        )
+        self.log_sink = LogFileSink(output_dir, collect_output_config(form_state.output_flags))
         queue_callback = self.log_sink.wrap(self.result_queue.put)
         queue_callback(Log("Starting batch processing..."))
 

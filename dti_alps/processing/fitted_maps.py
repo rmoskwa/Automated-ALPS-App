@@ -293,6 +293,27 @@ def _is_within(path: str, folder: str) -> bool:
     return os.path.commonpath([folder, os.path.realpath(path)]) == folder
 
 
+def output_enters_fitted_folder(output_dir: str, fitted_dir: str, subject_id: str) -> bool:
+    """
+    True when a run into ``output_dir`` would put results into ``fitted_dir``.
+
+    That is: the output directory is the fitted-maps folder, inside it, or its
+    parent (which would file the subject's results into the folder itself), or
+    the subject's own output folder resolves into it through a symlink. False
+    while either path is still empty, so a front end can ask on every form
+    change without an empty field reading as the working directory.
+    """
+    if not output_dir or not fitted_dir:
+        return False
+    folder = os.path.realpath(fitted_dir)
+    output = os.path.realpath(output_dir)
+    return (
+        _is_within(output, folder)
+        or output == os.path.dirname(folder)
+        or _is_within(os.path.join(output, subject_id), folder)
+    )
+
+
 def check_fitted_run(config: "BatchConfig", subject_id: str) -> FittedMapsInspection:
     """
     Refuse an ROI-only run that cannot start, before anything is written.
@@ -311,14 +332,7 @@ def check_fitted_run(config: "BatchConfig", subject_id: str) -> FittedMapsInspec
     if not config.fitted_dir:
         raise FittedMapsError("An ROI-only run needs a fitted-maps folder.")
 
-    folder = os.path.realpath(config.fitted_dir)
-    output = os.path.realpath(config.output_dir)
-    subject_dir = os.path.join(output, subject_id)
-    if (
-        _is_within(output, folder)
-        or output == os.path.dirname(folder)
-        or _is_within(subject_dir, folder)
-    ):
+    if output_enters_fitted_folder(config.output_dir, config.fitted_dir, subject_id):
         raise FittedMapsError(
             f"The output directory {config.output_dir} would put results into the "
             f"fitted-maps folder {config.fitted_dir}: it is that folder, inside it, its "

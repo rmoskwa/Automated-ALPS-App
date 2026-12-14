@@ -8,12 +8,16 @@ instantiated. This suite is the regression net across the eventual Tk->Qt swap,
 mirroring ``test_result_model.py`` for the output side.
 """
 
+import pytest
+
 from dti_alps.gui.form_model import (
     NAV_DATA_INPUT,
     NAV_NONE,
     NAV_ROI,
     NAV_SYNB0,
     Blocker,
+    ChecklistRow,
+    FittedStart,
     FormState,
     OptionState,
     Readiness,
@@ -21,6 +25,10 @@ from dti_alps.gui.form_model import (
     build_batch_state,
     compute_blockers,
     compute_readiness,
+    fitted_checklist,
+    fitted_subjects,
+    hidden_pages,
+    preflight_query,
 )
 from dti_alps.processing.config_io import (
     PROTOCOL_FIELDS,
@@ -36,8 +44,15 @@ from dti_alps.processing.constants import (
     AdaptiveSearchConfig,
 )
 from dti_alps.processing.discovery import SubjectFiles
+from dti_alps.processing.fitted_maps import (
+    FittedMapsError,
+    check_fitted_run,
+    inspect_fitted_maps,
+    output_enters_fitted_folder,
+)
 from dti_alps.processing.state import BatchConfig, BatchState, OutputConfig, PipelineState
-from dti_alps.processing.validators import is_readout_valid
+from dti_alps.processing.validators import is_readout_valid, validate_runnable
+from tests.test_fitted_maps import LAB_SUFFIXES, PAS_SUFFIXES, make_folder, save_map
 
 
 def _valid_subject(subject_id: str = "sub-01") -> SubjectFiles:
@@ -259,6 +274,7 @@ class TestComputeReadiness:
             has_output_dir=True,
             readout_valid=True,
             synb0_dir_valid=True,
+            ready_text="Ready to run 1 subject",
         )
 
     def test_empty_roi_shapes_list_blocks_run(self):
@@ -658,3 +674,366 @@ class TestRoiShapeVocabularyCoverage:
         write_protocol(path, cfg)
 
         assert read_protocol(path).roi_shapes == cfg.roi_shapes
+
+
+def _fitted_form(folder="/data/fitted/sub-01", **overrides) -> FormState:
+    """A form on the fitted start point, otherwise ready to run."""
+    overrides.setdefault("output_dir", "/out")
+    return FormState(start_from="fitted", fitted_dir_raw=str(folder), **overrides)
+
+
+class TestFittedStartPointBuild:
+    """build_batch_state() for an ROI-only run (PRD 0028)."""
+
+    def test_start_point_is_protocol_and_the_folder_is_run_placement(self):
+        config = build_batch_state(_fitted_form(), []).config
+
+        assert config.start_from == "fitted"
+        assert config.fitted_dir == "/data/fitted/sub-01"
+
+    def test_raw_start_point_carries_no_fitted_folder(self):
+        """A folder left in the hidden field does not leak into a raw run."""
+        form = FormState(fitted_dir_raw="/data/fitted/sub-01", output_dir="/out")
+
+        config = build_batch_state(form, []).config
+
+        assert config.start_from == "raw"
+        assert config.fitted_dir is None
+
+    def test_staging_is_off_in_a_fitted_run(self):
+        """The staging controls are hidden; a value left in them is not applied."""
+        form = _fitted_form(staging_enabled=True, staging_dir_raw="/fast")
+
+        assert build_batch_state(form, []).config.staging_enabled is False
+
+    def test_saved_protocol_names_the_start_point_and_never_the_folder(self, tmp_path):
+        path = tmp_path / "protocol.json"
+        write_protocol(path, build_batch_state(_fitted_form(), []).config)
+
+        assert '"start_from": "fitted"' in path.read_text()
+        assert "/data/fitted/sub-01" not in path.read_text()
+        assert read_protocol(path).start_from == "fitted"
+
+    def test_inert_early_stage_values_are_still_written(self):
+        """Hidden pages keep their values, and the protocol hashes them as today."""
+        form = _fitted_form(run_denoising=False, use_synb0=True, synb0_output_dir_raw="/s")
+
+        config = build_batch_state(form, []).config
+
+        assert config.run_denoising is False
+        assert config.use_synb0 is True
+        assert config.synb0_output_dir == "/s"
+
+    def test_the_subject_is_the_folder_named_by_the_id_depth_rule(self):
+        assert fitted_subjects(_fitted_form("/data/fitted/sub-01/dwi", id_depth=2)) == [
+            SubjectFiles(folder_path="/data/fitted/sub-01/dwi", subject_id="sub-01_dwi")
+        ]
+
+    def test_no_folder_is_no_subject(self):
+        assert fitted_subjects(_fitted_form("")) == []
+
+
+def _fitted_start(form: FormState) -> FittedStart | None:
+    """What the adapter asks the engine about the form's fitted-maps folder."""
+    subjects = fitted_subjects(form)
+    if not subjects:
+        return None
+    return FittedStart(
+        inspection=inspect_fitted_maps(form.fitted_dir_raw, form.alps_method),
+        output_refused=output_enters_fitted_folder(
+            form.output_dir, form.fitted_dir_raw, subjects[0].subject_id
+        ),
+    )
+
+
+def _fitted_blockers(form: FormState, missing_tools=()) -> list[Blocker]:
+    return compute_blockers(form, fitted_subjects(form), missing_tools, _fitted_start(form))
+
+
+def _fitted_readiness(form: FormState, missing_tools=()) -> Readiness:
+    return compute_readiness(form, fitted_subjects(form), missing_tools, _fitted_start(form))
+
+
+class TestFittedStartPointReadiness:
+    """compute_readiness() / compute_blockers() for an ROI-only run (PRD 0028)."""
+
+    def test_valid_folder_is_ready_and_says_roi_only(self, tmp_path):
+        form = _fitted_form(make_folder(tmp_path), alps_method="Both")
+
+        readiness = _fitted_readiness(form)
+
+        assert readiness.can_run is True
+        assert readiness.ready_text == "Ready to run 1 subject (ROI-only)"
+        assert _fitted_blockers(form) == []
+
+    def test_raw_start_point_names_the_subject_count(self):
+        form = FormState(output_dir="/out")
+
+        assert compute_readiness(form, [_valid_subject()]).ready_text == "Ready to run 1 subject"
+        assert (
+            compute_readiness(form, [_valid_subject("a"), _valid_subject("b")]).ready_text
+            == "Ready to run 2 subjects"
+        )
+
+    def test_a_blocked_form_has_no_ready_text(self):
+        assert compute_readiness(FormState(), []).ready_text == ""
+
+    def test_no_folder_chosen_is_one_blocker(self):
+        form = _fitted_form("")
+
+        assert _fitted_blockers(form) == [Blocker("Fitted-maps folder not chosen", NAV_DATA_INPUT)]
+        assert _fitted_readiness(form).can_run is False
+
+    def test_each_missing_map_is_a_named_blocker(self, tmp_path):
+        form = _fitted_form(make_folder(tmp_path, suffixes=("V1",)), alps_method="ALPS-LAB")
+
+        assert _fitted_blockers(form) == [
+            Blocker("Fitted-maps folder is missing *_FA.nii.gz", NAV_DATA_INPUT),
+            Blocker("Fitted-maps folder is missing *_tensor.nii.gz", NAV_DATA_INPUT),
+        ]
+        assert _fitted_readiness(form).can_run is False
+
+    def test_an_ambiguous_map_is_a_named_blocker(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
+        save_map(folder / "other_FA.nii.gz")
+
+        assert _fitted_blockers(_fitted_form(folder, alps_method="ALPS-LAB")) == [
+            Blocker(
+                "Fitted-maps folder has more than one *_FA.nii.gz: "
+                "other_FA.nii.gz, scan7_FA.nii.gz",
+                NAV_DATA_INPUT,
+            )
+        ]
+
+    def test_pas_maps_block_only_when_the_alps_method_needs_them(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
+
+        assert _fitted_blockers(_fitted_form(folder, alps_method="ALPS-LAB")) == []
+        for method in ("ALPS-PAS", "Both"):
+            assert _fitted_blockers(_fitted_form(folder, alps_method=method)) == [
+                Blocker(f"Fitted-maps folder is missing *_{suffix}.nii.gz", NAV_DATA_INPUT)
+                for suffix in PAS_SUFFIXES
+            ]
+
+    def test_each_failed_header_check_is_a_named_blocker(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
+        save_map(folder / "scan7_tensor.nii.gz", volumes=5)
+        save_map(folder / "scan7_V1.nii.gz", grid=(9, 9, 9), volumes=3)
+        form = _fitted_form(folder, alps_method="ALPS-LAB")
+
+        blockers = _fitted_blockers(form)
+
+        assert [b.target for b in blockers] == [NAV_DATA_INPUT, NAV_DATA_INPUT]
+        assert blockers[0].text.startswith("scan7_tensor.nii.gz has dimensions 4x5x6x5")
+        assert blockers[1].text.startswith("scan7_V1.nii.gz is on a different grid")
+        assert _fitted_readiness(form).can_run is False
+
+    def test_without_a_warp_the_registration_inputs_are_required(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES, warp=False, dwi=())
+        note = " (needed to register: the folder has no warp to reuse)"
+
+        assert _fitted_blockers(_fitted_form(folder, alps_method="ALPS-LAB")) == [
+            Blocker(f"Fitted-maps folder is missing *_dwi_preproc.nii.gz{note}", NAV_DATA_INPUT),
+            Blocker(f"Fitted-maps folder is missing *_bvecs_preproc{note}", NAV_DATA_INPUT),
+            Blocker(f"Fitted-maps folder is missing *_bvals_preproc{note}", NAV_DATA_INPUT),
+        ]
+
+    def test_without_a_warp_a_folder_with_the_registration_inputs_is_ready(self, tmp_path):
+        form = _fitted_form(make_folder(tmp_path, warp=False), alps_method="Both")
+
+        assert _fitted_blockers(form) == []
+        assert _fitted_readiness(form).can_run is True
+
+    def test_more_than_one_warp_is_a_named_blocker(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
+        (folder / "registration" / "other_jhu2subject_warp_coef.nii.gz").write_bytes(b"")
+
+        (blocker,) = _fitted_blockers(_fitted_form(folder, alps_method="ALPS-LAB"))
+
+        assert blocker.text.startswith("Fitted-maps folder has more than one registration/")
+        assert blocker.target == NAV_DATA_INPUT
+
+    @pytest.mark.parametrize("where", ["folder", "parent"])
+    def test_output_into_the_fitted_folder_is_a_blocker(self, tmp_path, where):
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
+        output = {"folder": folder, "parent": folder.parent}[where]
+        form = _fitted_form(folder, alps_method="ALPS-LAB", output_dir=str(output))
+
+        assert _fitted_blockers(form) == [
+            Blocker(
+                "Output folder is the fitted-maps folder or its parent: choose one elsewhere",
+                NAV_DATA_INPUT,
+            )
+        ]
+        assert _fitted_readiness(form).can_run is False
+
+    def test_missing_output_folder_still_blocks(self, tmp_path):
+        form = _fitted_form(make_folder(tmp_path), alps_method="Both", output_dir="")
+
+        assert _fitted_blockers(form) == [Blocker("Output folder not set", NAV_DATA_INPUT)]
+
+    def test_settings_of_stages_that_will_not_run_never_block(self, tmp_path):
+        """Readout time, the reverse-PE image and the synB0 folder belong to hidden pages."""
+        form = _fitted_form(
+            make_folder(tmp_path),
+            alps_method="Both",
+            readout_auto=False,
+            readout_raw="abc",
+            rpe_scheme="pair",
+            use_synb0=True,
+            synb0_output_dir_raw="",
+        )
+
+        assert _fitted_blockers(form) == []
+        assert _fitted_readiness(form).can_run is True
+
+    def test_roi_shapes_and_tools_block_as_on_the_raw_start_point(self, tmp_path):
+        form = _fitted_form(make_folder(tmp_path), alps_method="Both", roi_shapes=())
+
+        assert _fitted_blockers(form, ["fnirt"]) == [
+            Blocker("Add at least one ROI shape", NAV_ROI),
+            Blocker("Not on PATH: fnirt — install MRtrix3/FSL", NAV_NONE),
+        ]
+
+    def test_raw_subjects_left_in_the_list_do_not_count(self):
+        """The hidden subject list is not the input of an ROI-only run."""
+        form = _fitted_form("")
+
+        assert compute_readiness(form, [_valid_subject()]).can_run is False
+        assert compute_blockers(form, [_valid_subject()]) == [
+            Blocker("Fitted-maps folder not chosen", NAV_DATA_INPUT)
+        ]
+
+    def test_blockers_empty_iff_can_run_and_iff_the_pre_flight_validator_passes(self, tmp_path):
+        """The strip, the Run button and the check made on Run cannot disagree."""
+        good = make_folder(tmp_path / "a")
+        no_fa = make_folder(tmp_path / "b", suffixes=("tensor", "V1"))
+        forms = [
+            _fitted_form(good, alps_method="Both", output_dir=str(tmp_path / "out")),
+            _fitted_form(good, alps_method="Both", output_dir=str(good.parent)),
+            _fitted_form(good, alps_method="Both", output_dir=""),
+            _fitted_form(good, alps_method="Both", output_dir="/out", roi_shapes=()),
+            _fitted_form(no_fa, alps_method="ALPS-LAB", output_dir=str(tmp_path / "out")),
+            _fitted_form("", output_dir=str(tmp_path / "out")),
+        ]
+
+        verdicts = []
+        for form in forms:
+            subjects = fitted_subjects(form)
+            ok, _kind, _payload = validate_runnable(
+                subjects, form.output_dir, form.roi_shapes, form.start_from
+            )
+            if ok:
+                try:
+                    check_fitted_run(build_batch_state(form, subjects).config, "sub-01")
+                except FittedMapsError:
+                    ok = False
+            assert (_fitted_blockers(form) == []) is _fitted_readiness(form).can_run is ok
+            verdicts.append(ok)
+        assert verdicts == [True, False, False, False, False, False]
+
+
+class TestPreflightQuery:
+    """What the adapter asks the engine's preflight: route, start point, warp reuse."""
+
+    def test_raw_start_point_asks_by_route(self):
+        assert preflight_query(FormState(use_synb0=True)) == (True, "raw", False)
+
+    def test_fitted_start_point_says_whether_a_warp_is_reused(self, tmp_path):
+        with_warp = _fitted_form(make_folder(tmp_path / "a"))
+        without = _fitted_form(make_folder(tmp_path / "b", warp=False))
+
+        assert preflight_query(with_warp, _fitted_start(with_warp)) == (False, "fitted", True)
+        assert preflight_query(without, _fitted_start(without)) == (False, "fitted", False)
+
+    def test_fitted_start_point_without_a_folder_assumes_registration(self):
+        """Nothing chosen yet: ask for the larger tool set, never the smaller."""
+        assert preflight_query(_fitted_form("", use_synb0=True)) == (False, "fitted", False)
+
+
+class TestFittedChecklist:
+    """fitted_checklist(): what Data Input shows for the chosen fitted-maps folder."""
+
+    def _rows(self, folder, method="ALPS-LAB") -> list[ChecklistRow]:
+        return fitted_checklist(_fitted_start(_fitted_form(folder, alps_method=method)))
+
+    def test_nothing_to_show_until_a_folder_is_chosen(self):
+        assert fitted_checklist(None) == []
+
+    def test_with_a_warp_every_map_is_found_and_the_reuse_is_stated(self, tmp_path):
+        rows = self._rows(make_folder(tmp_path, suffixes=LAB_SUFFIXES))
+
+        assert rows == [
+            ChecklistRow("FA: scan7_FA.nii.gz", "found"),
+            ChecklistRow("tensor: scan7_tensor.nii.gz", "found"),
+            ChecklistRow("V1: scan7_V1.nii.gz", "found"),
+            ChecklistRow(
+                "Registration: reusing existing warp (scan7_jhu2subject_warp_coef.nii.gz)",
+                "found",
+            ),
+            ChecklistRow(
+                "To force a fresh registration, remove the folder's registration subfolder.",
+                "note",
+            ),
+        ]
+
+    def test_without_a_warp_the_registration_inputs_are_listed_as_required(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES, warp=False)
+        (folder / "scan7_bvals_preproc").unlink()
+
+        assert self._rows(folder)[3:] == [
+            ChecklistRow(
+                "Registration: no warp in the folder, so registration will run. It requires:",
+                "note",
+            ),
+            ChecklistRow("dwi_preproc: scan7_dwi_preproc.nii.gz", "found"),
+            ChecklistRow("bvecs_preproc: scan7_bvecs_preproc", "found"),
+            ChecklistRow("bvals_preproc: missing (*_bvals_preproc)", "missing"),
+        ]
+
+    def test_missing_and_ambiguous_maps_are_marked(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=("FA", "V1"))
+        save_map(folder / "other_FA.nii.gz")
+
+        assert self._rows(folder)[:3] == [
+            ChecklistRow("FA: more than one match (other_FA.nii.gz, scan7_FA.nii.gz)", "ambiguous"),
+            ChecklistRow("tensor: missing (*_tensor.nii.gz)", "missing"),
+            ChecklistRow("V1: scan7_V1.nii.gz", "found"),
+        ]
+
+    def test_pas_maps_are_listed_only_when_the_alps_method_needs_them(self, tmp_path):
+        folder = make_folder(tmp_path)
+
+        assert len(self._rows(folder, "ALPS-LAB")) == 5
+        assert [r.text.split(":")[0] for r in self._rows(folder, "Both")[:7]] == [
+            *LAB_SUFFIXES,
+            *PAS_SUFFIXES,
+        ]
+
+    def test_a_failed_header_check_is_a_row(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
+        save_map(folder / "scan7_tensor.nii.gz", volumes=5)
+
+        (problem,) = [r for r in self._rows(folder) if r.status == "problem"]
+
+        assert problem.text.startswith("scan7_tensor.nii.gz has dimensions")
+
+
+class TestHiddenPages:
+    """hidden_pages(): the sidebar entries that do not affect the run."""
+
+    def test_raw_start_point_hides_the_other_route(self):
+        assert hidden_pages(FormState()) == {"synb0", "eddy"}
+        assert hidden_pages(FormState(use_synb0=True)) == {"dwifslpreproc"}
+
+    @pytest.mark.parametrize("use_synb0", [False, True])
+    def test_fitted_start_point_hides_every_stage_that_will_not_run(self, use_synb0):
+        assert hidden_pages(_fitted_form(use_synb0=use_synb0)) == {
+            "synb0",
+            "dwidenoise",
+            "mrdegibbs",
+            "dwifslpreproc",
+            "eddy",
+            "dwi2tensor",
+            "tensor2metric",
+        }

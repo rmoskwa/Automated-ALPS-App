@@ -16,10 +16,12 @@ frozen dataclasses. The symmetry with them is at the *seam* level (toolkit-free
 presentation logic the adapter delegates to), not the *shape* level: the form
 lives in the widgets, so the model is a snapshot-at-decision-time, not a second
 source of truth. It imports only ``processing`` types, ``processing.validators``,
-``processing.constants``, ``processing.results_layout`` and ``dataclasses`` — never
-``tkinter`` or ``PySide6``.
+``processing.constants``, ``processing.results_layout``, the plain-data result of
+``processing.fitted_maps`` inspection, the toolkit-free ``gui.config`` constants and
+``dataclasses`` — never ``tkinter`` or ``PySide6``.
 """
 
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -31,12 +33,21 @@ from ..processing.constants import (
     DEFAULT_RPE_SCHEME,
     FA_THRESHOLD,
     ROI_SHAPE_SIZES,
+    START_FROM_FITTED,
+    START_FROM_RAW,
     AdaptiveSearchConfig,
 )
-from ..processing.discovery import SubjectFiles, subjects_missing_reverse_pe
+from ..processing.discovery import (
+    DEFAULT_ID_DEPTH,
+    SubjectFiles,
+    subject_id_from_path,
+    subjects_missing_reverse_pe,
+)
+from ..processing.fitted_maps import AMBIGUOUS, FOUND, MISSING, FittedFile, FittedMapsInspection
 from ..processing.results_layout import DEFAULT_SPHERE_RADIUS
 from ..processing.state import BatchConfig, BatchState, OutputConfig
 from ..processing.validators import is_readout_valid, resolve_readout_time
+from . import config
 
 
 @dataclass(frozen=True)
@@ -110,6 +121,11 @@ class Readiness:
     tools_available: bool = True
     reverse_pe_available: bool = True
     has_roi_shapes: bool = True
+    # False only on the fitted start point, when the output folder would put
+    # results into the fitted-maps folder.
+    output_dir_allowed: bool = True
+    # The strip's ready line, worded here; empty unless ``can_run``.
+    ready_text: str = ""
 
 
 # Semantic navigation targets for a blocker row — the on-disk page ids the Qt
@@ -138,6 +154,23 @@ class Blocker:
 
     text: str
     target: str
+
+
+@dataclass(frozen=True)
+class FittedStart:
+    """
+    The engine's answers about the fitted-maps folder of an ROI-only run.
+
+    Like ``missing_tools`` these are passed *in*: both read the filesystem, so
+    the adapter asks the engine and this module stays pure. ``inspection`` is
+    :func:`~dti_alps.processing.fitted_maps.inspect_fitted_maps` for the form's
+    folder and ALPS method; ``output_refused`` is
+    :func:`~dti_alps.processing.fitted_maps.output_enters_fitted_folder` for its
+    output folder.
+    """
+
+    inspection: FittedMapsInspection
+    output_refused: bool = False
 
 
 @dataclass(frozen=True)
@@ -178,6 +211,13 @@ class FormState:
     output_dir: str = ""
     staging_enabled: bool = False
     staging_dir_raw: str = ""
+    # Where the run starts (PRD 0028). On the fitted start point the run is
+    # ROI-only: its one subject is ``fitted_dir_raw``, named by ``id_depth``, and
+    # every early-stage field above is inert (kept, written to the protocol,
+    # never a Run blocker).
+    start_from: str = START_FROM_RAW
+    fitted_dir_raw: str = ""
+    id_depth: int = DEFAULT_ID_DEPTH
     # The ROI shapes list, in insertion order — the order the run processes.
     roi_shapes: tuple[RoiShape, ...] = DEFAULT_ROI_SHAPES
     # Output-retention booleans keyed by artifact (denoised_dwi, tensor, ...).
@@ -240,6 +280,119 @@ def collect_output_config(flags: dict[str, bool]) -> OutputConfig:
     )
 
 
+def is_fitted(form_state: FormState) -> bool:
+    """True when the form describes an ROI-only run."""
+    return form_state.start_from == START_FROM_FITTED
+
+
+def fitted_subjects(form_state: FormState) -> list[SubjectFiles]:
+    """
+    The subject list of an ROI-only run: the fitted-maps folder, or nothing.
+
+    The twin of the discovered subject list on the raw start point, so the
+    adapter hands one list to every function here whichever start point is
+    chosen. The subject carries no DWI -- its inputs are the folder's maps, which
+    the engine's fitted-maps inspection answers for -- and its id comes from the
+    folder path through the same ID-depth rule discovery uses.
+    """
+    folder = form_state.fitted_dir_raw
+    if not folder:
+        return []
+    return [
+        SubjectFiles(
+            folder_path=folder, subject_id=subject_id_from_path(folder, form_state.id_depth)
+        )
+    ]
+
+
+def hidden_pages(form_state: FormState) -> frozenset[str]:
+    """
+    The sidebar page ids to hide: the ones that cannot affect this run.
+
+    On the raw start point that is the other preprocessing route's pages. On
+    the fitted one it is every page of a stage that will not run, whichever
+    route the hidden synB0 checkbox still holds.
+    """
+    if is_fitted(form_state):
+        return config.FITTED_HIDDEN_PAGES
+    return config.STANDARD_ONLY_PAGES if form_state.use_synb0 else config.SYNB0_ONLY_PAGES
+
+
+# The checklist statuses the engine's inspection has no word for: a failed
+# header check, and a line of information that is neither good nor bad.
+CHECK_PROBLEM = "problem"
+CHECK_NOTE = "note"
+
+
+@dataclass(frozen=True)
+class ChecklistRow:
+    """
+    One line of the fitted-maps folder checklist on Data Input.
+
+    ``status`` is the engine's ``FOUND``, ``MISSING`` or ``AMBIGUOUS``, or
+    :data:`CHECK_PROBLEM` or :data:`CHECK_NOTE`. The adapter picks the marker
+    and colour from it; the wording is here.
+    """
+
+    text: str
+    status: str
+
+
+def _match_names(item: FittedFile) -> str:
+    """The file names an ambiguous suffix matched, for display."""
+    return ", ".join(os.path.basename(m) for m in item.matches)
+
+
+def _checklist_file(item: FittedFile) -> ChecklistRow:
+    if item.status == FOUND and item.path is not None:
+        return ChecklistRow(f"{item.suffix}: {os.path.basename(item.path)}", FOUND)
+    if item.status == AMBIGUOUS:
+        return ChecklistRow(f"{item.suffix}: more than one match ({_match_names(item)})", AMBIGUOUS)
+    return ChecklistRow(f"{item.suffix}: missing ({item.pattern})", MISSING)
+
+
+def fitted_checklist(fitted: FittedStart | None) -> list[ChecklistRow]:
+    """
+    What the chosen fitted-maps folder holds for the run, as display rows.
+
+    Every map the ALPS method requires, found or not; then registration: either
+    the warp being reused (with how to force a fresh registration), or the
+    preprocessed DWI and gradients the run requires to register; then each
+    failed header check. Empty until a folder is chosen.
+    """
+    if fitted is None:
+        return []
+    inspection = fitted.inspection
+    rows = [_checklist_file(item) for item in inspection.files]
+    warp = inspection.warp
+    if warp.status == FOUND and warp.path is not None:
+        rows.append(
+            ChecklistRow(
+                f"Registration: reusing existing warp ({os.path.basename(warp.path)})", FOUND
+            )
+        )
+        rows.append(
+            ChecklistRow(
+                "To force a fresh registration, remove the folder's registration subfolder.",
+                CHECK_NOTE,
+            )
+        )
+    elif warp.status == AMBIGUOUS:
+        rows.append(
+            ChecklistRow(f"Registration: more than one warp ({_match_names(warp)})", AMBIGUOUS)
+        )
+    else:
+        rows.append(
+            ChecklistRow(
+                "Registration: no warp in the folder, so registration will run. It requires:",
+                CHECK_NOTE,
+            )
+        )
+        rows += [_checklist_file(item) for item in inspection.registration_inputs]
+    rows += [ChecklistRow(problem.message, CHECK_PROBLEM) for problem in inspection.header_problems]
+    return rows
+
+
 def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> BatchState:
     """
     Assemble a ``BatchState`` from a form snapshot and the subject list.
@@ -249,7 +402,13 @@ def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> Ba
     helpers above. The ROI shapes list maps to geometry dicts in list order, with
     no fallback: an empty list builds an empty ``roi_shapes`` (and is a Run
     blocker, see :func:`compute_readiness`).
+
+    On the fitted start point the protocol fields are written exactly as on the
+    raw one (early-stage values are inert but still hashed); only run placement
+    differs: the fitted-maps folder is carried, and staging is off because an
+    ROI-only run has no raw inputs to stage.
     """
+    fitted = is_fitted(form_state)
     readout_time = resolve_readout_time(
         form_state.readout_auto,
         form_state.readout_raw,
@@ -287,17 +446,40 @@ def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> Ba
         ),
         output_dir=form_state.output_dir,
         output_config=collect_output_config(form_state.output_flags),
-        staging_enabled=form_state.staging_enabled,
+        staging_enabled=form_state.staging_enabled and not fitted,
         staging_dir=form_state.staging_dir_raw or None,
+        start_from=form_state.start_from,
+        fitted_dir=(form_state.fitted_dir_raw or None) if fitted else None,
     )
 
     return BatchState(config=batch_config, subjects=list(subjects))
+
+
+def preflight_query(
+    form_state: FormState, fitted: FittedStart | None = None
+) -> tuple[bool, str, bool]:
+    """
+    The arguments for the engine's ``preflight``: route, start point, warp reuse.
+
+    An ROI-only run never takes the synB0 route, and needs ``dwi2mask`` unless
+    the folder brings a warp. Until a folder is chosen the warp is assumed
+    absent, so the strip never under-reports what the run may need.
+    """
+    if not is_fitted(form_state):
+        return (form_state.use_synb0, START_FROM_RAW, False)
+    return (False, START_FROM_FITTED, fitted is not None and fitted.inspection.reuses_warp)
+
+
+def _ready_text(subject_count: int, roi_only: bool) -> str:
+    noun = "subject" if subject_count == 1 else "subjects"
+    return f"Ready to run {subject_count} {noun}" + (" (ROI-only)" if roi_only else "")
 
 
 def compute_readiness(
     form_state: FormState,
     subjects: list[SubjectFiles],
     missing_tools: Sequence[str] = (),
+    fitted: FittedStart | None = None,
 ) -> Readiness:
     """
     Reproduce today's Run-button enable/disable decision, as structured flags.
@@ -321,17 +503,34 @@ def compute_readiness(
 
     ``has_roi_shapes`` is the eighth: the ROI shapes list is not empty. There is
     no default-shape fallback (PRD 0025), so an emptied list blocks Run.
+
+    On the fitted start point (PRD 0028) the subject conditions are answered by
+    ``fitted``: ``has_subjects`` is "a fitted-maps folder is chosen" and
+    ``all_subjects_valid`` is "its inspection passed". ``subjects`` is not read:
+    raw subjects left in the hidden list are not the run's input. The readout,
+    reverse-PE and synB0 conditions belong to stages that will not run and always
+    hold; ``output_dir_allowed`` is the one condition only this start point has.
     """
-    has_subjects = len(subjects) > 0
-    all_subjects_valid = all(s.is_valid for s in subjects) if has_subjects else False
     has_output_dir = bool(form_state.output_dir)
-    readout_valid = is_readout_valid(form_state.readout_auto, form_state.readout_raw)
-    synb0_dir_valid = bool(form_state.synb0_output_dir_raw) if form_state.use_synb0 else True
     tools_available = not missing_tools
-    reverse_pe_available = not subjects_missing_reverse_pe(
-        subjects, form_state.rpe_scheme, form_state.use_synb0
-    )
     has_roi_shapes = len(form_state.roi_shapes) > 0
+
+    if is_fitted(form_state):
+        has_subjects = fitted is not None
+        all_subjects_valid = fitted is not None and fitted.inspection.ok
+        readout_valid = synb0_dir_valid = reverse_pe_available = True
+        output_dir_allowed = not (fitted is not None and fitted.output_refused)
+        subject_count = 1
+    else:
+        has_subjects = len(subjects) > 0
+        all_subjects_valid = all(s.is_valid for s in subjects) if has_subjects else False
+        readout_valid = is_readout_valid(form_state.readout_auto, form_state.readout_raw)
+        synb0_dir_valid = bool(form_state.synb0_output_dir_raw) if form_state.use_synb0 else True
+        reverse_pe_available = not subjects_missing_reverse_pe(
+            subjects, form_state.rpe_scheme, form_state.use_synb0
+        )
+        output_dir_allowed = True
+        subject_count = len(subjects)
 
     can_run = (
         has_subjects
@@ -342,6 +541,7 @@ def compute_readiness(
         and tools_available
         and reverse_pe_available
         and has_roi_shapes
+        and output_dir_allowed
     )
 
     return Readiness(
@@ -354,13 +554,41 @@ def compute_readiness(
         tools_available=tools_available,
         reverse_pe_available=reverse_pe_available,
         has_roi_shapes=has_roi_shapes,
+        output_dir_allowed=output_dir_allowed,
+        ready_text=_ready_text(subject_count, is_fitted(form_state)) if can_run else "",
     )
+
+
+def _fitted_file_blockers(inspection: FittedMapsInspection) -> list[Blocker]:
+    """One Data Input row per file or header that rules the fitted-maps folder out."""
+
+    def row(item: FittedFile, note: str = "") -> list[Blocker]:
+        if item.status == MISSING:
+            text = f"Fitted-maps folder is missing {item.pattern}{note}"
+        elif item.status == AMBIGUOUS:
+            text = f"Fitted-maps folder has more than one {item.pattern}: {_match_names(item)}"
+        else:
+            return []
+        return [Blocker(text, NAV_DATA_INPUT)]
+
+    blockers: list[Blocker] = []
+    for item in inspection.files:
+        blockers += row(item)
+    # A missing warp is not a blocker: the run registers instead, from the
+    # files in registration_inputs. More than one warp is.
+    if inspection.warp.status == AMBIGUOUS:
+        blockers += row(inspection.warp)
+    for item in inspection.registration_inputs:
+        blockers += row(item, " (needed to register: the folder has no warp to reuse)")
+    blockers += [Blocker(p.message, NAV_DATA_INPUT) for p in inspection.header_problems]
+    return blockers
 
 
 def compute_blockers(
     form_state: FormState,
     subjects: list[SubjectFiles],
     missing_tools: Sequence[str] = (),
+    fitted: FittedStart | None = None,
 ) -> list[Blocker]:
     """
     The outstanding requirements to run, as ordered, clickable to-do rows.
@@ -382,8 +610,29 @@ def compute_blockers(
     one the user must leave the app to fix, and it collapses to a single row
     however many commands are absent — an uninstalled FSL would otherwise fill
     the strip with eight identical-looking lines.
+
+    On the fitted start point (PRD 0028) the Data Input rows are instead one per
+    missing or ambiguous file and per failed header check of the fitted-maps
+    folder (``fitted``, see :func:`compute_readiness`), then the output folder;
+    the rows for stages that will not run are never emitted.
     """
     blockers: list[Blocker] = []
+
+    if is_fitted(form_state):
+        if fitted is None:
+            blockers.append(Blocker("Fitted-maps folder not chosen", NAV_DATA_INPUT))
+        else:
+            blockers += _fitted_file_blockers(fitted.inspection)
+        if not form_state.output_dir:
+            blockers.append(Blocker("Output folder not set", NAV_DATA_INPUT))
+        elif fitted is not None and fitted.output_refused:
+            blockers.append(
+                Blocker(
+                    "Output folder is the fitted-maps folder or its parent: choose one elsewhere",
+                    NAV_DATA_INPUT,
+                )
+            )
+        return blockers + _shared_blockers(form_state, missing_tools)
 
     if not subjects:
         blockers.append(Blocker("No subjects added", NAV_DATA_INPUT))
@@ -409,11 +658,15 @@ def compute_blockers(
     if form_state.use_synb0 and not form_state.synb0_output_dir_raw:
         blockers.append(Blocker("synB0 output folder not set", NAV_SYNB0))
 
+    return blockers + _shared_blockers(form_state, missing_tools)
+
+
+def _shared_blockers(form_state: FormState, missing_tools: Sequence[str]) -> list[Blocker]:
+    """The rows both start points end with: ROI Placement, then the environment."""
+    blockers: list[Blocker] = []
     if not form_state.roi_shapes:
         blockers.append(Blocker("Add at least one ROI shape", NAV_ROI))
-
     if missing_tools:
         names = ", ".join(missing_tools)
         blockers.append(Blocker(f"Not on PATH: {names} — install MRtrix3/FSL", NAV_NONE))
-
     return blockers

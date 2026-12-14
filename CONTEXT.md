@@ -261,12 +261,12 @@ The typed protocol a background worker sends to a front end. Produced in `proces
   - **build_batch_state(form_state, subjects) -> BatchState** — the pure builder,
     mapping the ROI shapes list to geometry dicts in order (no fallback). Its `OutputConfig` assembly is also public as
     `collect_output_config(output_flags)`.
-  - **compute_readiness(form_state, subjects, missing_tools) -> Readiness** — the pure
+  - **compute_readiness(form_state, subjects, missing_tools, fitted) -> Readiness** — the pure
     Run-button decision, with each condition computed independently so the GUI can say
     *why* a run is blocked. It agrees with the pre-flight `validate_runnable` by
     construction, not by calling it. Readout validity uses `is_readout_valid`, *not*
     `resolve_readout_time` (which coerces bad input to a default).
-  - **compute_blockers(form_state, subjects) -> list[Blocker]** — the wording side of
+  - **compute_blockers(form_state, subjects, missing_tools, fitted) -> list[Blocker]** — the wording side of
     the same decision: one **Blocker** (display `text` + nav `target`) per outstanding
     requirement, in nav-flow order, empty exactly when `can_run`. The readiness strip's
     **only** phrasing home.
@@ -274,6 +274,16 @@ The typed protocol a background worker sends to a front end. Produced in `proces
       `NAV_ROI`, `NAV_OUTPUT_SETUP`) naming *where to send the user* without importing a widget;
       the adapter maps each to its page. `NAV_NONE` means no page fixes it, so the row
       is plain text, not a link.
+  - **Start point in the form** — `FormState.start_from` plus `fitted_dir_raw`. On the
+    fitted start point the subject list is `fitted_subjects(form_state)` (the one
+    folder, named by the ID-depth rule), and the subject conditions are answered by a
+    **FittedStart** the adapter passes in, like `missing_tools`: the engine's
+    fitted-maps inspection and its output-refusal answer. Each missing or ambiguous
+    file and each failed header check is its own Blocker targeting Data Input;
+    conditions of stages that will not run (readout, reverse PE, synB0 folder) never
+    block. `fitted_checklist`, `hidden_pages` and `preflight_query` are the other
+    decisions the adapter delegates. The selector is never persisted: the app opens
+    on raw DWI every launch.
 
 ## Preflight
 
@@ -290,7 +300,8 @@ The typed protocol a background worker sends to a front end. Produced in `proces
 
 - **Readiness strip** — the always-visible band under the Run/Cancel toolbar that
   turns readiness into a guided checklist. Three states: **blocked** (the Blocker rows
-  as amber to-do links), **ready** ("✓ Ready to run N subjects"), **running** (points
+  as amber to-do links), **ready** (`Readiness.ready_text`: "✓ Ready to run N subjects",
+  or "✓ Ready to run 1 subject (ROI-only)"), **running** (points
   to the Console). Never red — a blank first launch is a checklist, not an error list.
 
 ## Science terms (brief)

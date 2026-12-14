@@ -1055,6 +1055,29 @@ class TestEquivalentCommand:
 
         assert "'<" not in command
 
+    def test_roi_only_run_names_the_fitted_folder_instead_of_subjects(self):
+        command = run_verb.equivalent_command([], "/out", fitted_dir="/data/fitted/sub-01")
+
+        assert command == "dti-alps run --fitted /data/fitted/sub-01 --output /out"
+
+    def test_roi_only_run_without_a_folder_shows_a_placeholder(self):
+        command = run_verb.equivalent_command(["/raw/left-in-the-list"], "/out", fitted_dir="")
+
+        assert command == "dti-alps run --fitted <FITTED_MAPS_FOLDER> --output /out"
+
+    def test_the_rendered_roi_only_command_parses_back(self):
+        import shlex
+
+        rendered = run_verb.equivalent_command(
+            [], "/my out", "/p.json", 2, fitted_dir="/data/my fitted/sub-01"
+        )
+        args = build_parser().parse_args(shlex.split(rendered)[1:])
+
+        assert args.fitted == "/data/my fitted/sub-01"
+        assert args.subjects is None
+        assert (args.output, args.id_depth, args.config) == ("/my out", 2, "/p.json")
+        assert run_verb.validate_data_flags(args) is None
+
     @pytest.mark.parametrize(
         "subjects,output,config,depth",
         [

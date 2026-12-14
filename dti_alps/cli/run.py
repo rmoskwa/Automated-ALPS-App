@@ -133,6 +133,7 @@ def equivalent_command(
     output_dir: str,
     config_path: str = "",
     id_depth: int = 1,
+    fitted_dir: str | None = None,
 ) -> str:
     """
     The ``dti-alps run`` command line equivalent to a given set of paths.
@@ -148,14 +149,23 @@ def equivalent_command(
     exports a protocol still has to go and read ``run --help`` to learn how to
     consume it.
 
+    ``fitted_dir`` is None for a run from raw DWI. Anything else is an ROI-only
+    run: the command names that fitted-maps folder (a placeholder while it is
+    empty) and ``subject_paths`` is not read.
+
     >>> equivalent_command(["/data/cohort"], "/data/out")
     'dti-alps run --subjects /data/cohort --output /data/out'
+    >>> equivalent_command([], "/data/out", fitted_dir="/data/fitted/sub-01")
+    'dti-alps run --fitted /data/fitted/sub-01 --output /data/out'
     """
     parts = ["dti-alps", "run"]
-    for path in subject_paths:
-        parts += ["--subjects", _quote(path)]
-    if not subject_paths:
-        parts += ["--subjects", "<SUBJECT_FOLDER>"]
+    if fitted_dir is not None:
+        parts += ["--fitted", _quote(fitted_dir) if fitted_dir else "<FITTED_MAPS_FOLDER>"]
+    else:
+        for path in subject_paths:
+            parts += ["--subjects", _quote(path)]
+        if not subject_paths:
+            parts += ["--subjects", "<SUBJECT_FOLDER>"]
     parts += ["--output", _quote(output_dir) if output_dir else "<OUTPUT_DIR>"]
     if id_depth != 1:
         parts += ["--id-depth", str(id_depth)]

@@ -17,6 +17,7 @@ from dti_alps.processing.fitted_maps import (
     FittedMapsError,
     check_fitted_run,
     inspect_fitted_maps,
+    output_enters_fitted_folder,
 )
 from dti_alps.processing.state import BatchConfig
 
@@ -337,3 +338,24 @@ class TestCheckFittedRun:
 
         with pytest.raises(FittedMapsError, match="output directory"):
             check_fitted_run(self._config(folder, output), "sub-01")
+
+
+class TestOutputEntersFittedFolder:
+    """The refusal rule on its own, for a front end that reports it before Run."""
+
+    @pytest.mark.parametrize("where", ["folder", "parent", "inside"])
+    def test_true_when_results_would_land_in_the_source(self, tmp_path, where):
+        folder = make_folder(tmp_path)
+        output = {"folder": folder, "parent": folder.parent, "inside": folder / "results"}[where]
+
+        assert output_enters_fitted_folder(str(output), str(folder), "sub-01") is True
+
+    def test_false_for_an_output_directory_elsewhere(self, tmp_path):
+        folder = make_folder(tmp_path)
+
+        assert output_enters_fitted_folder(str(tmp_path / "out"), str(folder), "sub-01") is False
+
+    @pytest.mark.parametrize("output, folder", [("", "/data/fitted"), ("/out", "")])
+    def test_false_until_both_are_given(self, output, folder):
+        """An empty field is not the working directory."""
+        assert output_enters_fitted_folder(output, folder, "sub-01") is False

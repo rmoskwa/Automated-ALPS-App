@@ -19,6 +19,8 @@ from ..processing.constants import (  # noqa: F401
     READOUT_TIME_RANGE,
     ROI_METHOD_OPTIONS,
     ROI_SHAPE_SIZES,
+    START_FROM_FITTED,
+    START_FROM_RAW,
     TENSOR_DXX_INDEX,
     TENSOR_DYY_INDEX,
     TENSOR_DZZ_INDEX,
@@ -81,6 +83,17 @@ ADVANCED_PAGES = [
 
 STANDARD_ONLY_PAGES = frozenset({"dwifslpreproc"})
 SYNB0_ONLY_PAGES = frozenset({"synb0", "eddy"})
+# Hidden on the fitted start point (PRD 0028): the pages of stages an ROI-only
+# run never executes, in either mode. Their form values are kept.
+FITTED_HIDDEN_PAGES = frozenset(
+    {"synb0", "dwidenoise", "mrdegibbs", "dwifslpreproc", "eddy", "dwi2tensor", "tensor2metric"}
+)
+
+# The Data Input "Start from" selector: label -> the protocol's ``start_from``.
+START_FROM_LABELS = {
+    "Raw DWI": START_FROM_RAW,
+    "Fitted maps (ROI-only)": START_FROM_FITTED,
+}
 
 # CLI option definitions for dwidenoise
 # Format: (option_name, option_type, description, default_value)

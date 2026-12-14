@@ -244,6 +244,14 @@ class TestValidateRunnable:
         ok, _kind, _payload = validate_runnable(subjects, form.output_dir, form.roi_shapes)
         assert ok is compute_readiness(form, subjects).can_run is False
 
+    def test_roi_only_subject_has_no_dwi_and_is_not_invalid(self):
+        """Its inputs are the fitted-maps folder, which check_fitted_run answers for."""
+        subject = SubjectFiles(folder_path="/fitted/s1", subject_id="s1")
+
+        assert validate_runnable([subject], "/out", _SHAPES, "fitted") == (True, None, None)
+        assert validate_runnable([subject], "/out", _SHAPES)[1] == "invalid_subjects"
+        assert validate_runnable([], "/out", _SHAPES, "fitted")[1] == "no_subjects"
+
     def test_first_failure_wins_no_subjects_before_output(self):
         """Empty subjects beats a missing output dir (no_subjects reported first)."""
         assert validate_runnable([], "", _SHAPES) == (False, "no_subjects", None)
