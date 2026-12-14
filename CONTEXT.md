@@ -42,6 +42,22 @@ The engine has two, and neither is a client of the other.
   more than one tool: DTI fitting runs dwi2tensor and tensor2metric. Stages are named,
   never numbered, because which stages run depends on the protocol.
   _Avoid_: "stage N"; calling an input form or a results view a stage.
+- **ROI-only run** — a run that starts from a **fitted-maps folder** instead of raw
+  DWI, for a user who preprocessed and fitted elsewhere and wants only the automated
+  placement. Its stages are registration (skipped when the folder already holds a
+  warp), ROI placement and ALPS calculation; denoising, Gibbs ringing removal,
+  preprocessing and DTI fitting never run. It is still a run: same batch route, same
+  results on disk. Where a run starts is part of the protocol. One subject at a time.
+  _Avoid_: ROI-only mode ("mode" already means placement mode and synB0 mode);
+  confusing it with reanalysis, which re-places ROIs in place over an output
+  directory a run already produced.
+- **Fitted-maps folder** — the input of an ROI-only run: one subject's DTI-fitting
+  outputs, named with the pipeline's own suffixes (`_FA`, `_tensor` in MRtrix
+  component order, `_V1`, and `_L2/_L3/_V2/_V3` for ALPS-PAS), plus either a
+  `registration/` warp or the preprocessed DWI and gradients needed to make one. It
+  is read-only input: the maps are copied into the run's output directory, and the
+  folder itself is never written to. Its path is run placement, not protocol.
+  _Avoid_: preprocessed folder (preprocessing is an earlier stage than fitting).
 - **Page** — one screen of the GUI that the user navigates to. A page may configure a
   stage, but it isn't one: Data Input, synB0-DISCO, Output Setup, Batch Results,
   Results Viewing, Quality Report and the Console are pages that are not stages. Pages
@@ -60,14 +76,15 @@ The engine has two, and neither is a client of the other.
 The two unlike halves of a batch configuration. The distinction is what makes an
 analysis shareable, and it is load-bearing wherever configuration is written to disk.
 
-- **Protocol** — the portable description of *what the analysis is*: which stages run,
+- **Protocol** — the portable description of *what the analysis is*: where the run
+  starts (raw DWI or fitted maps), which stages run,
   the acquisition parameters, every per-stage tool option, the ROI shapes and ALPS
   method, the adaptive search envelope, which outputs are kept. Contains nothing
   machine-specific, so it can be published beside a methods section or handed to a
   collaborator unchanged. This is the only thing a **protocol file** carries.
   _Avoid_: config, settings, preset.
-- **Run placement** — where one invocation lands: the output directory and the staging
-  choice. Machine- and invocation-specific, and never serialized into a protocol file.
+- **Run placement** — where one invocation lands: the output directory, the staging
+  choice, and the fitted-maps folder of an ROI-only run. Machine- and invocation-specific, and never serialized into a protocol file.
   _Avoid_: output config (that name already means the retention flags).
 - **Protocol hash** — a stable digest of a protocol, stored beside a subject's results
   so a later run can tell whether it was produced under the *same* analysis.
@@ -260,7 +277,8 @@ The typed protocol a background worker sends to a front end. Produced in `proces
   commands the chosen route invokes but cannot find on PATH. It lives in the **engine**
   so both front ends ask the identical question; only the reaction differs — `run`
   prints a report and exits 3, the GUI raises a `NAV_NONE` Blocker that disables Run.
-  The route matters (synB0 drops `dwifslpreproc` and demands `eddy`). The adapter does
+  The route matters (synB0 drops `dwifslpreproc` and demands `eddy`). So does the start
+  point: an ROI-only run needs only the registration and warp tools. The adapter does
   the PATH probe and passes `missing_tools` in, keeping the form model pure.
 
 ## The readiness strip (GUI adapter)
