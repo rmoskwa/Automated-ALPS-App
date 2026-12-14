@@ -195,7 +195,7 @@ The typed protocol a background worker sends to a front end. Produced in `proces
   selected" fallback.
 - **Shape preview model** (`gui/shape_preview_model.py`) — the Qt-free model behind the
   ROI Placement tab's **shape preview**. `build_shape_preview(kind, size_mm,
-  voxel_size_mm)` builds the editor's draft with
+  voxel_size_mm)` (an (x, y, z) triple) builds the editor's draft with
   the engine's own `create_shape_mask` on a small synthetic grid and returns a frozen
   **ShapePreview** of plain data: the ideal outline, the mask's voxels on the centroid
   slice (a sphere is shown as that cross-section), voxel counts, captions and the view
@@ -205,8 +205,10 @@ The typed protocol a background worker sends to a front end. Produced in `proces
     association band right: each 10 mm wide with a 2 mm gap, centres 12 mm apart. The
     draft is drawn on both, centred on a voxel at each band's centre. These are drawing
     constants that live beside the model; the engine never reads them.
-  - **Preview voxel size** — one isotropic value, 1.0–3.0 mm, default 2.0. A preview
-    aid only: not in `FormState`, not persisted, never sent to the engine.
+  - **Preview voxel size** — three independent values, X / Y / Z: X and Y 1.0–3.0 mm,
+    Z 1.0–6.0 mm, each default 2.0. In-plane voxels are drawn to scale (a rectangle
+    when X ≠ Y); Z is through-plane, so it shows only in the voxel total. A preview aid
+    only: entered by hand, not in `FormState`, not persisted, never sent to the engine.
 - **Form model** (`gui/form_model.py`) — the Qt-free **input model**: pure builders
   over a **FormState** snapshot, the input-side mirror of ResultModel (form snapshot →
   domain objects). Toolkit lifecycle is guarded in the adapter's snapshot step, never

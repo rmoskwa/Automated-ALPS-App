@@ -221,6 +221,8 @@ over the same ranges.
     2.0 mm. It is a preview aid only: not persisted, never sent to the engine.
     *Rejected:* reading it from the first loaded subject (possible follow-up), and
     separate in-plane / slice-thickness values.
+    **Amended by PRD 0026:** the voxel size is now three independent X / Y / Z values
+    (Z up to 6.0 mm); the "separate values" rejection is reversed.
 
 20. **Drift.** The preview reads the tab's existing Assoc Y Drift and Assoc Z Drift spin
     boxes. Y drift is drawn as dashed ghost outlines of the association ROI at ±N voxels
