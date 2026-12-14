@@ -18,15 +18,8 @@ from dti_alps.gui.shape_preview_model import (
 from dti_alps.processing.roi_placement import create_shape_mask
 
 
-def _preview(kind="sphere", size_mm=2.5, voxel_size_mm=2.0, y_drift=1, z_drift=1, method="Both"):
-    return build_shape_preview(
-        kind=kind,
-        size_mm=size_mm,
-        voxel_size_mm=voxel_size_mm,
-        max_y_drift=y_drift,
-        max_z_drift=z_drift,
-        roi_method=method,
-    )
+def _preview(kind="sphere", size_mm=2.5, voxel_size_mm=2.0):
+    return build_shape_preview(kind=kind, size_mm=size_mm, voxel_size_mm=voxel_size_mm)
 
 
 class TestVoxelCounts:
@@ -80,39 +73,6 @@ class TestOutline:
     def test_sphere_outline_is_its_radius_and_square_outline_half_its_side(self):
         assert _preview("sphere", 2.5).outline_half_extent_mm == 2.5
         assert _preview("square", 6.0).outline_half_extent_mm == 3.0
-
-
-class TestDrift:
-    @pytest.mark.parametrize("method", ["Adaptive", "Both"])
-    def test_ghosts_sit_at_plus_and_minus_the_y_drift_in_mm(self, method):
-        preview = _preview(voxel_size_mm=2.0, y_drift=2, method=method)
-
-        assert preview.ghost_offsets_mm == (-4.0, 4.0)
-
-    def test_ghosts_scale_with_the_voxel_size(self):
-        assert _preview(voxel_size_mm=1.5, y_drift=2).ghost_offsets_mm == (-3.0, 3.0)
-        assert _preview(voxel_size_mm=3.0, y_drift=1).ghost_offsets_mm == (-3.0, 3.0)
-
-    def test_standard_hides_ghosts_and_the_z_drift_caption(self):
-        preview = _preview(y_drift=3, z_drift=2, method="Standard")
-
-        assert preview.ghost_offsets_mm == ()
-        assert preview.z_drift_caption is None
-
-    @pytest.mark.parametrize("method", ["Adaptive", "Both"])
-    def test_z_drift_is_a_caption(self, method):
-        assert (
-            _preview(z_drift=2, method=method).z_drift_caption
-            == "Z drift: ±2 slices, not visible in axial view"
-        )
-        assert (
-            _preview(z_drift=1, method=method).z_drift_caption
-            == "Z drift: ±1 slice, not visible in axial view"
-        )
-
-    def test_view_grows_to_keep_the_furthest_ghost_visible(self):
-        """A 6 mm sphere drifting 4 voxels of 3 mm reaches 18 mm from centre."""
-        assert _preview("sphere", 6.0, 3.0, y_drift=4).view_half_height_mm > 18.0
 
 
 class TestCaptions:

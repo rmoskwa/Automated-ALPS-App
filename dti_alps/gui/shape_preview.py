@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
 )
 
 from .shape_preview_model import (
-    ASSOCIATION_BAND,
     DEFAULT_PREVIEW_VOXEL_SIZE,
     PREVIEW_VOXEL_SIZE_RANGE,
     PREVIEW_VOXEL_SIZE_STEP,
@@ -117,11 +116,7 @@ class _ShapePreviewCanvas(QWidget):
                     voxel_fill,
                 )
 
-            # Drift ghosts (association ROI only), then the ideal outline on top.
-            if band is ASSOCIATION_BAND:
-                painter.setPen(QPen(ink, 1.2, Qt.DashLine))
-                for offset_mm in preview.ghost_offsets_mm:
-                    self._draw_outline(painter, preview, band_cx, cy - offset_mm * scale, scale)
+            # The ideal outline on top.
             painter.setPen(QPen(ink, 2))
             self._draw_outline(painter, preview, band_cx, cy, scale)
 
@@ -164,8 +159,7 @@ class ShapePreviewPanel(QGroupBox):
     """
     The preview column: voxel-size spin box, schematic canvas and captions.
 
-    The tab calls :meth:`set_inputs` whenever the editor's draft, the drift spin
-    boxes or the ROI method change. The preview voxel size is this panel's own
+    The tab calls :meth:`set_inputs` whenever the editor's draft changes. The preview voxel size is this panel's own
     input — a preview aid that is never persisted and never reaches the engine.
     """
 
@@ -195,25 +189,13 @@ class ShapePreviewPanel(QGroupBox):
         self._count_label = QLabel()
         self._count_label.setWordWrap(True)
         layout.addWidget(self._count_label)
-        self._z_drift_label = QLabel()
-        self._z_drift_label.setWordWrap(True)
-        layout.addWidget(self._z_drift_label)
         self._note_label = QLabel()
         self._note_label.setStyleSheet("color: gray; font-style: italic;")
         layout.addWidget(self._note_label)
 
-    def set_inputs(
-        self, kind: str, size_mm: float, max_y_drift: int, max_z_drift: int, roi_method: str
-    ) -> None:
-        """Redraw for the tab's current draft shape, drift values and ROI method."""
-        self._build = partial(
-            build_shape_preview,
-            kind=kind,
-            size_mm=size_mm,
-            max_y_drift=max_y_drift,
-            max_z_drift=max_z_drift,
-            roi_method=roi_method,
-        )
+    def set_inputs(self, kind: str, size_mm: float) -> None:
+        """Redraw for the tab's current draft shape."""
+        self._build = partial(build_shape_preview, kind=kind, size_mm=size_mm)
         self._render()
 
     def _render(self) -> None:
@@ -224,6 +206,4 @@ class ShapePreviewPanel(QGroupBox):
         preview = self._build(voxel_size_mm=voxel_size_mm)
         self._canvas.set_preview(preview)
         self._count_label.setText(f"{preview.count_caption} — {preview.snap_hint}")
-        self._z_drift_label.setVisible(preview.z_drift_caption is not None)
-        self._z_drift_label.setText(preview.z_drift_caption or "")
         self._note_label.setText(preview.schematic_note)

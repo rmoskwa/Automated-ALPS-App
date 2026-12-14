@@ -1,11 +1,10 @@
 """
 Toolkit-free shape preview model — what the ROI Placement tab's preview draws.
 
-:func:`build_shape_preview` takes the editor's draft shape (kind, size), the
-preview voxel size, the two association-drift values and the ROI method, and
-returns a frozen :class:`ShapePreview` of plain data: the ideal outline, the
-voxels the mask includes on the centroid slice, voxel counts, ghost-outline
-offsets and captions. The Qt widget (``gui/shape_preview.py``) only paints it.
+:func:`build_shape_preview` takes the editor's draft shape (kind, size) and the
+preview voxel size, and returns a frozen :class:`ShapePreview` of plain data:
+the ideal outline, the voxels the mask includes on the centroid slice, voxel
+counts and captions. The Qt widget (``gui/shape_preview.py``) only paints it.
 
 The mask is built with the engine's own :func:`create_shape_mask` on a small
 synthetic grid, so the preview cannot show a voxel the engine would not produce
@@ -20,7 +19,6 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..processing.constants import placement_modes
 from ..processing.roi_placement import create_shape_mask
 
 # --- Fibre schematic (PRD 0025, Decision 18) ------------------------------- #
@@ -35,7 +33,7 @@ SCALE_BAR_MM = 5.0
 
 # The schematic always shows at least this much on either side of the band
 # centres' midline (X) and of the ROI centres (Y); Y grows when a large shape
-# plus its drift ghosts would not fit.
+# would not fit.
 _VIEW_HALF_WIDTH_MM = BAND_CENTRE_SPACING_MM / 2 + BAND_WIDTH_MM / 2 + 3.0
 _VIEW_MIN_HALF_HEIGHT_MM = 14.0
 _VIEW_MARGIN_MM = 2.0
@@ -64,7 +62,6 @@ FIBRE_BANDS: tuple[FibreBand, FibreBand] = (
     FibreBand("Projection", -BAND_CENTRE_SPACING_MM / 2, BAND_WIDTH_MM),
     FibreBand("Association", BAND_CENTRE_SPACING_MM / 2, BAND_WIDTH_MM),
 )
-ASSOCIATION_BAND = FIBRE_BANDS[1]
 
 
 @dataclass(frozen=True)
@@ -86,13 +83,8 @@ class ShapePreview:
     voxels: tuple[tuple[int, int], ...]
     total_voxels: int
     slice_voxels: int
-    # Y offsets (mm) of the association ROI's dashed ghost outlines: the two
-    # extremes of the Y-drift constraint. Empty when the method is Standard.
-    ghost_offsets_mm: tuple[float, ...]
     count_caption: str
-    # None when the method is Standard: no drift constraint is applied.
-    z_drift_caption: str | None
-    # The schematic's extent about its centre, sized so shape and ghosts fit.
+    # The schematic's extent about its centre, sized so the shape fits.
     view_half_width_mm: float
     view_half_height_mm: float
     bands: tuple[FibreBand, FibreBand] = FIBRE_BANDS
@@ -109,16 +101,11 @@ def build_shape_preview(
     kind: str,
     size_mm: float,
     voxel_size_mm: float,
-    max_y_drift: int,
-    max_z_drift: int,
-    roi_method: str,
 ) -> ShapePreview:
     """
     Build the preview of one draft shape on an isotropic ``voxel_size_mm`` grid.
 
-    ``size_mm`` is the sphere's radius or the square's side length. The drift
-    values are the Adaptive search's association-drift constraint in voxels;
-    they are shown only when ``roi_method`` runs an adaptive pass.
+    ``size_mm`` is the sphere's radius or the square's side length.
     """
     # A synthetic grid just big enough to hold the shape around its centre voxel
     # (``size_mm`` bounds the reach from the centre for both kinds).
@@ -139,17 +126,9 @@ def build_shape_preview(
         half_extent = size_mm / 2
         count_caption = _plural(total_voxels, "voxel")
 
-    ghost_offsets: tuple[float, ...] = ()
-    z_drift_caption = None
-    if any(placement_modes(roi_method)):
-        y_drift_mm = max_y_drift * voxel_size_mm
-        ghost_offsets = (-y_drift_mm, y_drift_mm)
-        z_drift_caption = f"Z drift: ±{_plural(max_z_drift, 'slice')}, not visible in axial view"
-
-    # Vertical reach: the outline or the voxel blocks, whichever is larger, plus
-    # the furthest ghost.
+    # Vertical reach: the outline or the voxel blocks, whichever is larger.
     voxel_reach = (max(abs(dy) for _, dy in voxels) + 0.5) * voxel_size_mm
-    y_reach = max(half_extent, voxel_reach) + max(ghost_offsets, default=0.0)
+    y_reach = max(half_extent, voxel_reach)
 
     return ShapePreview(
         kind=kind,
@@ -158,9 +137,7 @@ def build_shape_preview(
         voxels=voxels,
         total_voxels=total_voxels,
         slice_voxels=len(voxels),
-        ghost_offsets_mm=ghost_offsets,
         count_caption=count_caption,
-        z_drift_caption=z_drift_caption,
         view_half_width_mm=_VIEW_HALF_WIDTH_MM,
         view_half_height_mm=max(_VIEW_MIN_HALF_HEIGHT_MM, y_reach + _VIEW_MARGIN_MM),
     )

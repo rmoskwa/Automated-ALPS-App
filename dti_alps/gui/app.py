@@ -1590,16 +1590,12 @@ class DTIALPSApplication(QMainWindow):
         # Sync initial visibility to the default ROI method (Both -> visible).
         self._on_roi_method_change()
 
-        # The shape preview follows the editor's draft, the two association
-        # drift spin boxes and the ROI method, live. Connected after the
+        # The shape preview follows the editor's draft, live. Connected after the
         # editor's own handlers so a kind change is re-ranged before it is drawn.
         self.shape_preview = ShapePreviewPanel()
         columns.addWidget(self.shape_preview, 2)
         self.roi_kind_combo.currentIndexChanged.connect(self._refresh_shape_preview)
         self.roi_size_spin.valueChanged.connect(self._refresh_shape_preview)
-        self.adaptive_roi_combo.currentTextChanged.connect(self._refresh_shape_preview)
-        for field_name in ("max_y_drift", "max_z_drift"):
-            self.adaptive_search_spins[field_name].valueChanged.connect(self._refresh_shape_preview)
         self._refresh_shape_preview()
 
         self._register_page("roi", page)
@@ -1664,15 +1660,9 @@ class DTIALPSApplication(QMainWindow):
         self._update_run_button_state()
 
     def _refresh_shape_preview(self):
-        """Redraw the shape preview from the editor's draft and the drift controls."""
+        """Redraw the shape preview from the editor's draft."""
         draft = self._roi_draft()
-        self.shape_preview.set_inputs(
-            kind=draft.kind,
-            size_mm=draft.size_mm,
-            max_y_drift=self.adaptive_search_spins["max_y_drift"].value(),
-            max_z_drift=self.adaptive_search_spins["max_z_drift"].value(),
-            roi_method=self.adaptive_roi_combo.currentText(),
-        )
+        self.shape_preview.set_inputs(kind=draft.kind, size_mm=draft.size_mm)
 
     def _load_roi_shape(self, shape: RoiShape):
         """Show a list row in the editor (there is no in-place edit)."""
