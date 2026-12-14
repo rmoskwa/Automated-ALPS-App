@@ -10,7 +10,7 @@ itself imports no toolkit is pinned in ``test_engine_independence.py``.
 import pytest
 
 from dti_alps.gui.shape_preview_model import (
-    DEFAULT_PREVIEW_VOXEL_SIZE,
+    DEFAULT_PREVIEW_VOXEL_SIZES,
     PREVIEW_VOXEL_SIZE_RANGES,
     PREVIEW_VOXEL_SIZE_STEP,
     build_shape_preview,
@@ -65,12 +65,9 @@ class TestVoxelCounts:
     )
     def test_counts_agree_with_the_engine_builder(self, kind, size_mm, voxel_size_mm):
         """An independent, generously sized engine mask holds the same voxels."""
-        if isinstance(voxel_size_mm, float):
-            voxel_size_mm = (voxel_size_mm,) * 3
-        centre = (20, 20, 20)
-        mask = create_shape_mask(kind, (41, 41, 41), centre, size_mm, voxel_size_mm)
-
         preview = _preview(kind, size_mm, voxel_size_mm)
+        centre = (20, 20, 20)
+        mask = create_shape_mask(kind, (41, 41, 41), centre, size_mm, preview.voxel_size_mm)
 
         assert preview.total_voxels == int(mask.sum())
         assert preview.slice_voxels == int(mask[:, :, 20].sum())
@@ -132,4 +129,4 @@ class TestSchematic:
         """X and Y run 1.0-3.0 mm; Z runs 1.0-6.0 mm; all default to 2.0 in 0.1 steps."""
         assert PREVIEW_VOXEL_SIZE_RANGES == ((1.0, 3.0), (1.0, 3.0), (1.0, 6.0))
         assert PREVIEW_VOXEL_SIZE_STEP == 0.1
-        assert DEFAULT_PREVIEW_VOXEL_SIZE == (2.0, 2.0, 2.0)
+        assert DEFAULT_PREVIEW_VOXEL_SIZES == (2.0, 2.0, 2.0)

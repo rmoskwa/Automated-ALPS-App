@@ -39,9 +39,13 @@ _VIEW_MARGIN_MM = 2.0
 # --- Preview voxel size (PRD 0025 Decision 19, amended by PRD 0026) -------- #
 # Three independent values (x, y, z), a preview aid only: entered by hand, never
 # persisted, never sent to the engine. Z reaches 6.0 mm for thick clinical slices.
-PREVIEW_VOXEL_SIZE_RANGES: tuple[tuple[float, float], ...] = ((1.0, 3.0), (1.0, 3.0), (1.0, 6.0))
+PREVIEW_VOXEL_SIZE_RANGES: tuple[tuple[float, float], tuple[float, float], tuple[float, float]] = (
+    (1.0, 3.0),
+    (1.0, 3.0),
+    (1.0, 6.0),
+)
 PREVIEW_VOXEL_SIZE_STEP = 0.1
-DEFAULT_PREVIEW_VOXEL_SIZE = (2.0, 2.0, 2.0)
+DEFAULT_PREVIEW_VOXEL_SIZES: tuple[float, float, float] = (2.0, 2.0, 2.0)
 
 SNAP_HINT = "sizes are snapped to whole voxels"
 
@@ -67,10 +71,10 @@ class ShapePreview:
     Everything the preview widget paints, in millimetres and voxel offsets.
 
     The draft is drawn once per band, centred on a voxel at the band's centre:
-    ``voxels`` are ``(dx, dy)`` offsets from that centre voxel, each an
-    ``x`` by ``y`` rectangle of ``voxel_size_mm`` (``z`` is through-plane), and the ideal outline is a circle of radius
-    ``outline_half_extent_mm`` (sphere) or a square of that half side (square)
-    about the same point.
+    ``voxels`` are ``(dx, dy)`` offsets from that centre voxel, each an ``x`` by
+    ``y`` rectangle of ``voxel_size_mm`` (``z`` is through-plane), and the ideal
+    outline is a circle of radius ``outline_half_extent_mm`` (sphere) or a square
+    of that half side (square) about the same point.
     """
 
     kind: str

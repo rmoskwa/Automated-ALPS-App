@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from .shape_preview_model import (
-    DEFAULT_PREVIEW_VOXEL_SIZE,
+    DEFAULT_PREVIEW_VOXEL_SIZES,
     PREVIEW_VOXEL_SIZE_RANGES,
     PREVIEW_VOXEL_SIZE_STEP,
     ShapePreview,
@@ -168,7 +168,7 @@ class ShapePreviewPanel(QGroupBox):
             "Slice thickness along Z (through-plane): changes only the voxel total",
         )
         for axis, (low, high), default, tooltip in zip(
-            "XYZ", PREVIEW_VOXEL_SIZE_RANGES, DEFAULT_PREVIEW_VOXEL_SIZE, tooltips, strict=True
+            "XYZ", PREVIEW_VOXEL_SIZE_RANGES, DEFAULT_PREVIEW_VOXEL_SIZES, tooltips, strict=True
         ):
             spin = QDoubleSpinBox()
             spin.setDecimals(1)
@@ -199,7 +199,8 @@ class ShapePreviewPanel(QGroupBox):
         if self._build is None:
             return
         # Rounded to the spin box's one decimal: 1.7 must not arrive as 1.7000000000000002.
-        voxel_size_mm = tuple(round(spin.value(), 1) for spin in self.voxel_size_spins)
+        x, y, z = (round(spin.value(), 1) for spin in self.voxel_size_spins)
+        voxel_size_mm = (x, y, z)
         preview = self._build(voxel_size_mm=voxel_size_mm)
         self._canvas.set_preview(preview)
         self._count_label.setText(f"{preview.count_caption} — {preview.snap_hint}")
