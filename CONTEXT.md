@@ -34,6 +34,27 @@ The engine has two, and neither is a client of the other.
   rest operate on an output directory a run already produced.
   _Avoid_: mode, command, action.
 
+## Stages and pages
+
+- **Stage** — one processing step the engine runs on a subject. In run order:
+  denoising, Gibbs ringing removal, preprocessing (dwifslpreproc, or eddy in synB0
+  mode), DTI fitting, registration, ROI placement, ALPS calculation. A stage may run
+  more than one tool: DTI fitting runs dwi2tensor and tensor2metric. Stages are named,
+  never numbered, because which stages run depends on the protocol.
+  _Avoid_: "stage N"; calling an input form or a results view a stage.
+- **Page** — one screen of the GUI that the user navigates to. A page may configure a
+  stage, but it isn't one: Data Input, synB0-DISCO, Output Setup, Batch Results,
+  Results Viewing, Quality Report and the Console are pages that are not stages. Pages
+  aren't numbered, because the user doesn't have to visit them in order.
+  _Avoid_: "Stage N" as a page title.
+- **Advanced processing** — the pages that each configure one tool's options
+  (dwidenoise, mrdegibbs, dwifslpreproc or eddy, dwi2tensor, tensor2metric,
+  registration), where the defaults suit almost every analysis. Hidden until the user
+  asks for them. Changing an advanced setting changes the protocol just as any other
+  setting does; "advanced" describes who needs the page, not how much the setting
+  matters.
+  _Avoid_: expert mode, hidden settings.
+
 ## Protocol vs run placement
 
 The two unlike halves of a batch configuration. The distinction is what makes an
