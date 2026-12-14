@@ -46,7 +46,6 @@ PREVIEW_VOXEL_SIZE_STEP = 0.1
 DEFAULT_PREVIEW_VOXEL_SIZE = 2.0
 
 SNAP_HINT = "sizes are snapped to whole voxels"
-SCHEMATIC_NOTE = "schematic, not subject anatomy"
 
 
 @dataclass(frozen=True)
@@ -89,7 +88,6 @@ class ShapePreview:
     view_half_height_mm: float
     bands: tuple[FibreBand, FibreBand] = FIBRE_BANDS
     snap_hint: str = SNAP_HINT
-    schematic_note: str = SCHEMATIC_NOTE
     scale_bar_mm: float = SCALE_BAR_MM
 
 

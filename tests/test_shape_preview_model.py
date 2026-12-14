@@ -83,11 +83,8 @@ class TestCaptions:
         assert _preview("square", 6.0, 2.0).count_caption == "9 voxels"
         assert _preview("square", 2.0, 2.0).count_caption == "1 voxel"
 
-    def test_fixed_notes(self):
-        preview = _preview()
-
-        assert preview.snap_hint == "sizes are snapped to whole voxels"
-        assert preview.schematic_note == "schematic, not subject anatomy"
+    def test_snap_hint(self):
+        assert _preview().snap_hint == "sizes are snapped to whole voxels"
 
 
 class TestSchematic:

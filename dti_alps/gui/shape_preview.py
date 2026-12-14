@@ -189,9 +189,6 @@ class ShapePreviewPanel(QGroupBox):
         self._count_label = QLabel()
         self._count_label.setWordWrap(True)
         layout.addWidget(self._count_label)
-        self._note_label = QLabel()
-        self._note_label.setStyleSheet("color: gray; font-style: italic;")
-        layout.addWidget(self._note_label)
 
     def set_inputs(self, kind: str, size_mm: float) -> None:
         """Redraw for the tab's current draft shape."""
@@ -206,4 +203,3 @@ class ShapePreviewPanel(QGroupBox):
         preview = self._build(voxel_size_mm=voxel_size_mm)
         self._canvas.set_preview(preview)
         self._count_label.setText(f"{preview.count_caption} — {preview.snap_hint}")
-        self._note_label.setText(preview.schematic_note)
