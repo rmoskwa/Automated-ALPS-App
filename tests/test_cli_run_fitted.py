@@ -104,6 +104,9 @@ class TestFlagsWithNoEffect:
             ("--no-denoise", []),
             ("--no-degibbs", []),
             ("--staging", []),
+            ("--staging-dir", ["/scratch"]),
+            ("--json", ["/d/dwi.json"]),
+            ("--nthreads", ["4"]),
         ],
     )
     def test_the_flag_is_a_usage_error_that_names_it(
@@ -121,6 +124,24 @@ class TestFlagsWithNoEffect:
         # Named as the offender, not merely present because "--fitted" is.
         assert flag in err.replace("--fitted", "")
         assert not output.exists()
+
+    @pytest.mark.parametrize(
+        "stage",
+        ["dwidenoise", "mrdegibbs", "dwifslpreproc", "synb0_eddy", "dwi2tensor", "tensor2metric"],
+    )
+    def test_an_option_for_a_stage_that_never_runs_is_a_usage_error(self, capsys, stage):
+        code = run_verb.execute(
+            _parse("--fitted", "/f", "--output", "/o", "--opt", f"{stage}:-x=1")
+        )
+
+        assert code == EXIT_USAGE
+        assert f"--opt {stage}:-x" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("stage", ["flirt", "fnirt"])
+    def test_a_registration_option_is_accepted(self, stage):
+        args = _parse("--fitted", "/f", "--output", "/o", "--opt", f"{stage}:-x=1")
+
+        assert run_verb.validate_data_flags(args) is None
 
     def test_several_are_all_named(self, capsys):
         code = run_verb.execute(

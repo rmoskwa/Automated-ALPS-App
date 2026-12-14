@@ -85,7 +85,16 @@ FLAGS_INERT_WITH_FITTED = (
     ("--no-denoise", "no_denoise"),
     ("--no-degibbs", "no_degibbs"),
     ("--staging", "staging"),
+    ("--staging-dir", "staging_dir"),
+    ("--json", "json"),
+    ("--nthreads", "nthreads"),
 )
+
+# The `--opt` stages an ROI-only run can reach: registration's two tools. An
+# option for any other stage is refused alongside --fitted. Listing the stages
+# that run, not the ones that do not, means a stage added later is refused until
+# someone decides it belongs here -- loud, where the reverse would be silent.
+OPT_STAGES_WITH_FITTED = ("flirt", "fnirt")
 
 EPILOG = """
 Examples:
@@ -253,8 +262,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             "which registration runs. The tensor must be in MRtrix component "
             "order (D11, D22, D33, D12, D13, D23); FSL's order is refused. "
             "Preprocessing and DTI fitting never run, so "
-            f"{', '.join(flag for flag, _ in FLAGS_INERT_WITH_FITTED)} are "
-            "usage errors alongside it; the folder is never written to"
+            f"{', '.join(flag for flag, _ in FLAGS_INERT_WITH_FITTED)} and any "
+            f"--opt outside {'/'.join(OPT_STAGES_WITH_FITTED)} are usage errors "
+            "alongside it; the folder is never written to"
         ),
     )
     data.add_argument(
@@ -607,6 +617,11 @@ def validate_data_flags(args: argparse.Namespace) -> str | None:
         given = ((flag, getattr(args, dest)) for flag, dest in FLAGS_INERT_WITH_FITTED)
         # Not truthiness: `--readout 0` is a flag that was passed.
         inert = [flag for flag, value in given if value is not None and value is not False]
+        inert += [
+            f"--opt {stage}:{name}"
+            for stage, name, _ in args.opt or []
+            if stage not in OPT_STAGES_WITH_FITTED
+        ]
         if inert:
             return (
                 f"{', '.join(inert)} cannot be combined with --fitted: an ROI-only run "
