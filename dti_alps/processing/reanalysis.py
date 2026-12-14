@@ -118,7 +118,7 @@ def discover_processed_subjects(output_dir: str) -> list[tuple[str, Path]]:
 
         # Look for inverse warp file
         inverse_warp = None
-        for f in reg_dir.glob("*_jhu2subject_warp_coef.nii.gz"):
+        for f in reg_dir.glob(results_layout.inverse_warp_glob()):
             inverse_warp = f
             break
 
@@ -210,7 +210,7 @@ def reanalyze_subject(
 
         # Find inverse warp
         inverse_warp = None
-        for f in reg_dir.glob("*_jhu2subject_warp_coef.nii.gz"):
+        for f in reg_dir.glob(results_layout.inverse_warp_glob()):
             inverse_warp = f
             break
 

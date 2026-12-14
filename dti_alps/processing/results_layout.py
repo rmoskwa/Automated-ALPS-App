@@ -95,6 +95,12 @@ REGISTRATION_DIR = "registration"
 # drift. Lives in :data:`REGISTRATION_DIR`.
 _BRAIN_MASK_TEMPLATE = "{subject}_brain_mask.nii.gz"
 
+# The inverse-warp filename pattern (JHU template space -> subject native space),
+# shared by the producers (:func:`inverse_warp_name`: the registration backend
+# and the fitted-maps import) and the consumers (:func:`inverse_warp_glob`:
+# reanalysis and fitted-maps inspection). Lives in :data:`REGISTRATION_DIR`.
+_INVERSE_WARP_TEMPLATE = "{subject}_jhu2subject_warp_coef.nii.gz"
+
 
 def shape_token(shape_type: str, size_mm: float) -> str:
     """
@@ -292,6 +298,33 @@ def brain_mask_glob() -> str:
     '*_brain_mask.nii.gz'
     """
     return _BRAIN_MASK_TEMPLATE.format(subject="*")
+
+
+def inverse_warp_name(subject: str) -> str:
+    """
+    Build the on-disk inverse-warp filename written for one subject.
+
+    The producer half of the inverse-warp-filename pair; :func:`inverse_warp_glob`
+    is the consumer half over the same private template. The file lives in
+    :data:`REGISTRATION_DIR`.
+
+    >>> inverse_warp_name("sub-01")
+    'sub-01_jhu2subject_warp_coef.nii.gz'
+    """
+    return _INVERSE_WARP_TEMPLATE.format(subject=subject)
+
+
+def inverse_warp_glob() -> str:
+    """
+    Build the glob that finds an inverse warp regardless of subject.
+
+    The consumer half of the inverse-warp-filename pair; the wildcard stands in
+    for the subject prefix :func:`inverse_warp_name` writes.
+
+    >>> inverse_warp_glob()
+    '*_jhu2subject_warp_coef.nii.gz'
+    """
+    return _INVERSE_WARP_TEMPLATE.format(subject="*")
 
 
 # --- Per-subject completion marker ------------------------------------------

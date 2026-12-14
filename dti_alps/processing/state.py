@@ -234,7 +234,7 @@ class PipelineState:
             reg_dir, f"{self.output_prefix}_subject2jhu_warp_coef.nii.gz"
         )
         self.inverse_warp_path = os.path.join(
-            reg_dir, f"{self.output_prefix}_jhu2subject_warp_coef.nii.gz"
+            reg_dir, results_layout.inverse_warp_name(self.output_prefix)
         )
 
 

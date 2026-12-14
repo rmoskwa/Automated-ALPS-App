@@ -185,7 +185,7 @@ class FSLRegistration:
         fa_brain = reg_dir / f"{prefix}_FA_brain.nii.gz"
         affine_mat = reg_dir / f"{prefix}_subject2jhu_affine.mat"
         warp_coef = reg_dir / f"{prefix}_subject2jhu_warp_coef.nii.gz"
-        inverse_warp = reg_dir / f"{prefix}_jhu2subject_warp_coef.nii.gz"
+        inverse_warp = reg_dir / results_layout.inverse_warp_name(prefix)
 
         # Get user-configured options (with defaults)
         flirt_opts = getattr(state, "flirt_options", {})

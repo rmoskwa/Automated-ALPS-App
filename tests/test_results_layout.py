@@ -27,6 +27,8 @@ from dti_alps.processing.results_layout import (
     alps_csv_name,
     alps_csv_names,
     detect_method,
+    inverse_warp_glob,
+    inverse_warp_name,
     parse_roi_dir,
     read_alps_csv,
     roi_dir_name,
@@ -553,3 +555,13 @@ class TestRoiMaskNaming:
 
     def test_canonical_set_has_the_four_names(self):
         assert set(ROI_NAMES) == {"left_proj", "right_proj", "left_assoc", "right_assoc"}
+
+
+class TestInverseWarpNaming:
+    """inverse_warp_name / inverse_warp_glob: a producer/consumer pair over one template."""
+
+    def test_name_is_subject_prefixed(self):
+        assert inverse_warp_name("sub-01") == "sub-01_jhu2subject_warp_coef.nii.gz"
+
+    def test_glob_wildcards_the_subject(self):
+        assert inverse_warp_glob() == "*_jhu2subject_warp_coef.nii.gz"

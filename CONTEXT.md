@@ -136,12 +136,16 @@ The artifact the engine writes and the viewer/reports read. Owned by
   `AlpsTable` and writes through it.
 - **Producer/consumer pair** — an on-disk filename defined once as a template, with a
   name builder for the writers and a glob for the readers, so the written name and the
-  glob that finds it cannot drift. Two instances:
+  glob that finds it cannot drift. Three instances:
   - **ROI-mask identity** — the four canonical mask names (`ROI_NAMES`), filed as
     `{subject}_{roi_name}.nii.gz` via `roi_mask_name` / `roi_mask_glob`.
   - **Brain mask** — the `dwi2mask` native-space mask in `registration/`, filed as
     `{subject}_brain_mask.nii.gz` via `brain_mask_name` / `brain_mask_glob`. Always
     kept on disk, so the viewer can rely on it for the focused-view toggle.
+  - **Inverse warp** — the JHU-to-subject warp in `registration/`, filed as
+    `{subject}_jhu2subject_warp_coef.nii.gz` via `inverse_warp_name` /
+    `inverse_warp_glob`. Written by registration and by the fitted-maps import;
+    found by reanalysis and by fitted-maps inspection.
 
 ## The worker message stream
 

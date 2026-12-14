@@ -44,7 +44,6 @@ _STATE_PATHS = {**_ALWAYS, **_PAS_ONLY}
 _PAS_METHODS = (results_layout.METHOD_PAS, results_layout.METHOD_BOTH)
 
 _MAP_GLOB = "*_{suffix}.nii.gz"
-_INVERSE_WARP_GLOB = "*_jhu2subject_warp_coef.nii.gz"
 _INVERSE_WARP_LABEL = "registration warp"
 _TRANSFORMED_GLOB = "{prefix}_*_transformed.nii.gz"
 
@@ -114,7 +113,9 @@ def inspect_fitted_maps(folder: str, alps_method: str) -> FittedMapsInspection:
         for suffix in required_suffixes(alps_method)
     )
     reg = results_layout.REGISTRATION_DIR
-    warp = _look_for(folder, _INVERSE_WARP_LABEL, os.path.join(reg, _INVERSE_WARP_GLOB))
+    warp = _look_for(
+        folder, _INVERSE_WARP_LABEL, os.path.join(reg, results_layout.inverse_warp_glob())
+    )
     mask = _look_for(folder, "brain_mask", os.path.join(reg, results_layout.brain_mask_glob()))
     return FittedMapsInspection(folder=folder, files=files, warp=warp, brain_mask=mask)
 
