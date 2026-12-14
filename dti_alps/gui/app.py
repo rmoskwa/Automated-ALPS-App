@@ -258,7 +258,7 @@ class DTIALPSApplication(QMainWindow):
         self.setMinimumSize(config.WINDOW_MIN_WIDTH, config.WINDOW_MIN_HEIGHT)
 
         # State
-        self.current_stage = 0
+        self.current_page = "data"
         self.worker = None
         self.result_queue = None
         self.result_model = None  # Presentation model translating worker messages to intents
@@ -286,10 +286,12 @@ class DTIALPSApplication(QMainWindow):
         self.qr_cancel_event: threading.Event | None = None
         self.qr_subject_checks: dict[str, QCheckBox] = {}
 
-        # Per-page widgets (all pages resident in the stack); the synB0 toggle
-        # only rebuilds the stage *button* column, never the pages (Decision 6).
+        # Per-page widgets (all pages resident in the stack) and their nav
+        # entries; the synB0 toggle only hides/shows entries, never the pages.
         self.pages: dict[str, QWidget] = {}
-        self.stage_buttons: list[QPushButton] = []
+        self.nav_buttons: dict[str, QPushButton] = {}
+        self.page_titles: dict[str, str] = {}
+        self.advanced_page_ids = frozenset(page_id for page_id, _ in config.ADVANCED_PAGES)
 
         # CLI option-row handles, keyed stage -> option name (Decision 9); the Qt
         # twin of the Tk adapter's ``cli_option_vars``. Populated in region (c-i).
@@ -305,8 +307,8 @@ class DTIALPSApplication(QMainWindow):
         self._create_readiness_strip()
         self._create_main_layout()
 
-        # Initialize first stage
-        self._show_stage(0)
+        # Open on Data Input (PRD 0027, Decision 8).
+        self._show_page("data")
         self._update_run_button_state()
 
     # ------------------------------------------------------------------ #
@@ -456,14 +458,8 @@ class DTIALPSApplication(QMainWindow):
 
     def _navigate_to(self, target: str):
         """Route a blocker row's semantic target to the matching nav page."""
-        if target == NAV_OUTPUT_SETUP:
-            self._show_output_setup()
-        elif target in (NAV_DATA_INPUT, NAV_SYNB0, NAV_ROI):
-            stages = self._current_stages()
-            for idx, (stage_id, _name) in enumerate(stages):
-                if stage_id == target:
-                    self._show_stage(idx)
-                    break
+        if target in (NAV_DATA_INPUT, NAV_SYNB0, NAV_ROI, NAV_OUTPUT_SETUP):
+            self._show_page(target)
 
     def _clear_readiness_strip(self):
         """Remove all rows from the strip layout."""
@@ -535,35 +531,47 @@ class DTIALPSApplication(QMainWindow):
         body.addWidget(self.sidebar)
 
         # Exclusive group so exactly one nav button is :checked at a time
-        # (native selection marks the current stage — Decision 6).
+        # (native selection marks the current page — Decision 6).
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
 
-        # Main Console
-        sidebar_layout.addWidget(_bold(QLabel("Main Console")))
-        self.console_btn = self._nav_button("Console", self._show_console)
-        sidebar_layout.addWidget(self.console_btn)
+        # Sidebar (PRD 0027): Console, then Setup / Results / Advanced processing.
+        # Pages are never numbered; the synB0 toggle only shows/hides the
+        # mode-dependent entries (_apply_mode_pages).
+        self._add_nav_entry(sidebar_layout, "console", "Console", title="Main Console")
 
         sidebar_layout.addWidget(_hline())
-
-        # Pipeline Stages
-        sidebar_layout.addWidget(_bold(QLabel("Pipeline Stages")))
-        self.stage_buttons_container = QWidget()
-        self.stage_buttons_layout = QVBoxLayout(self.stage_buttons_container)
-        self.stage_buttons_layout.setContentsMargins(0, 0, 0, 0)
-        sidebar_layout.addWidget(self.stage_buttons_container)
-        self._build_stage_buttons()
+        sidebar_layout.addWidget(_bold(QLabel("Setup")))
+        for page_id, label in config.SETUP_PAGES:
+            self._add_nav_entry(sidebar_layout, page_id, label)
 
         sidebar_layout.addWidget(_hline())
+        sidebar_layout.addWidget(_bold(QLabel("Results")))
+        for page_id, label in config.RESULTS_PAGES:
+            self._add_nav_entry(sidebar_layout, page_id, label)
 
-        # Output Settings
-        sidebar_layout.addWidget(_bold(QLabel("Output Settings")))
-        self.output_setup_btn = self._nav_button("Output Setup", self._show_output_setup)
-        sidebar_layout.addWidget(self.output_setup_btn)
-        self.results_viewing_btn = self._nav_button("Results Viewing", self._show_results_viewing)
-        sidebar_layout.addWidget(self.results_viewing_btn)
-        self.quality_report_btn = self._nav_button("Quality Report", self._show_quality_report)
-        sidebar_layout.addWidget(self.quality_report_btn)
+        sidebar_layout.addWidget(_hline())
+        # Advanced processing: collapsed on every launch and never persisted; once
+        # expanded it stays open for the session (Decision 6).
+        self.advanced_toggle = QToolButton()
+        self.advanced_toggle.setText("Advanced processing")
+        self.advanced_toggle.setCheckable(True)
+        self.advanced_toggle.setAutoRaise(True)
+        self.advanced_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.advanced_toggle.setArrowType(Qt.RightArrow)
+        font = self.advanced_toggle.font()
+        font.setBold(True)
+        self.advanced_toggle.setFont(font)
+        self.advanced_toggle.toggled.connect(self._set_advanced_expanded)
+        sidebar_layout.addWidget(self.advanced_toggle)
+
+        self.advanced_container = QWidget()
+        advanced_layout = QVBoxLayout(self.advanced_container)
+        advanced_layout.setContentsMargins(0, 0, 0, 0)
+        for page_id, label in config.ADVANCED_PAGES:
+            self._add_nav_entry(advanced_layout, page_id, label)
+        self.advanced_container.setVisible(False)
+        sidebar_layout.addWidget(self.advanced_container)
 
         sidebar_layout.addStretch()
 
@@ -592,13 +600,20 @@ class DTIALPSApplication(QMainWindow):
         self._create_results_viewing_page()
         self._create_quality_report_page()
 
-    def _nav_button(self, text: str, on_click) -> QPushButton:
-        """Create a checkable nav button wired into the exclusive nav group."""
-        btn = QPushButton(text)
+        # The synB0 checkbox now exists: hide the other mode's entries.
+        self._apply_mode_pages()
+
+    def _add_nav_entry(
+        self, layout: QVBoxLayout, page_id: str, label: str, title: str | None = None
+    ) -> None:
+        """Add a checkable nav button for ``page_id``; ``title`` defaults to ``label``."""
+        btn = QPushButton(label)
         btn.setCheckable(True)
-        btn.clicked.connect(on_click)
+        btn.clicked.connect(lambda _checked=False, pid=page_id: self._show_page(pid))
         self.nav_group.addButton(btn)
-        return btn
+        layout.addWidget(btn)
+        self.nav_buttons[page_id] = btn
+        self.page_titles[page_id] = title or label
 
     def _register_page(self, page_id: str, widget: QWidget) -> QWidget:
         """Add ``widget`` to the resident stack under ``page_id`` and return it."""
@@ -607,63 +622,30 @@ class DTIALPSApplication(QMainWindow):
         return widget
 
     # ------------------------------------------------------------------ #
-    # Stage buttons (rebuilt on synB0 toggle)
-    # ------------------------------------------------------------------ #
-    def _current_stages(self):
-        """The active stage list (standard or synB0), from the checkbox."""
-        use_synb0 = self._checked("synb0_check", False)
-        return config.SYNB0_PIPELINE_STAGES if use_synb0 else config.PIPELINE_STAGES
-
-    def _build_stage_buttons(self):
-        """Create the stage nav buttons for the current mode."""
-        for i, (_stage_id, stage_name) in enumerate(self._current_stages()):
-            btn = QPushButton(f"{i + 1}. {stage_name}")
-            btn.setCheckable(True)
-            btn.clicked.connect(lambda _checked=False, idx=i: self._show_stage(idx))
-            self.nav_group.addButton(btn)
-            self.stage_buttons_layout.addWidget(btn)
-            self.stage_buttons.append(btn)
-
-    def _rebuild_stage_buttons(self):
-        """Clear and recreate the stage button column for the current mode."""
-        for btn in self.stage_buttons:
-            self.nav_group.removeButton(btn)
-            self.stage_buttons_layout.removeWidget(btn)
-            btn.deleteLater()
-        self.stage_buttons.clear()
-        self._build_stage_buttons()
-        self._show_stage(0)
-
-    # ------------------------------------------------------------------ #
     # Navigation
     # ------------------------------------------------------------------ #
-    def _show_page(self, page_id: str, title: str, button: QPushButton | None):
+    def _show_page(self, page_id: str):
+        """Show ``page_id``, title the content area, and mark its nav button."""
+        self.current_page = page_id
         self.content_stack.setCurrentWidget(self.pages[page_id])
-        self.content_group.setTitle(title)
-        if button is not None:
-            button.setChecked(True)
+        self.content_group.setTitle(self.page_titles[page_id])
+        if page_id in self.advanced_page_ids:
+            self.advanced_toggle.setChecked(True)
+        self.nav_buttons[page_id].setChecked(True)
 
-    def _show_console(self):
-        self._show_page("console", "Main Console", self.console_btn)
+    def _set_advanced_expanded(self, expanded: bool):
+        """Show or hide the Advanced processing entries."""
+        self.advanced_container.setVisible(expanded)
+        self.advanced_toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
 
-    def _show_output_setup(self):
-        self._show_page("output_setup", "Output Setup", self.output_setup_btn)
-
-    def _show_results_viewing(self):
-        self._show_page("results_viewing", "Results Viewing", self.results_viewing_btn)
-
-    def _show_quality_report(self):
-        self._show_page("quality_report", "Quality Report", self.quality_report_btn)
-
-    def _show_stage(self, stage_idx: int):
-        """Show the pipeline stage at ``stage_idx`` for the current mode."""
-        self.current_stage = stage_idx
-        stages = self._current_stages()
-        if stage_idx >= len(stages):
-            return
-        stage_id, stage_name = stages[stage_idx]
-        button = self.stage_buttons[stage_idx] if stage_idx < len(self.stage_buttons) else None
-        self._show_page(stage_id, f"Stage {stage_idx + 1}: {stage_name}", button)
+    def _apply_mode_pages(self):
+        """Show only the current mode's entries (synB0-DISCO/Eddy vs dwifslpreproc)."""
+        use_synb0 = self._checked("synb0_check", False)
+        hidden = config.STANDARD_ONLY_PAGES if use_synb0 else config.SYNB0_ONLY_PAGES
+        for page_id, btn in self.nav_buttons.items():
+            btn.setVisible(page_id not in hidden)
+        if self.current_page in hidden:
+            self._show_page("data")
 
     # ------------------------------------------------------------------ #
     # Console page (drain target)
@@ -866,7 +848,7 @@ class DTIALPSApplication(QMainWindow):
         self._update_run_button_state()
 
     def _on_synb0_toggle(self):
-        """Handle the synB0-DISCO checkbox: rebuild stage buttons, maybe warn."""
+        """Handle the synB0-DISCO checkbox: switch mode-dependent nav entries, maybe warn."""
         if self.synb0_check.isChecked() and len(self.subject_files_list) > 1:
             QMessageBox.information(
                 self,
@@ -875,7 +857,7 @@ class DTIALPSApplication(QMainWindow):
                 "for all subjects in the batch.\n\n"
                 "Ensure the synB0 outputs are appropriate for all subjects.",
             )
-        self._rebuild_stage_buttons()
+        self._apply_mode_pages()
         self._update_run_button_state()
 
     def _on_roi_method_change(self):
@@ -1977,18 +1959,8 @@ class DTIALPSApplication(QMainWindow):
         page = QWidget()
         self.results_page_layout = QVBoxLayout(page)
 
-        self.results_label = QLabel("Results will be displayed here after processing completes.")
-        self.results_page_layout.addWidget(self.results_label)
-
-        viewer_row = QHBoxLayout()
-        open_viewer = QPushButton("View Results")
-        open_viewer.clicked.connect(lambda: self._open_results_viewer())
-        viewer_row.addWidget(open_viewer)
-        viewer_note = QLabel("(View any previously processed results)")
-        viewer_note.setStyleSheet("color: gray;")
-        viewer_row.addWidget(viewer_note)
-        viewer_row.addStretch()
-        self.results_page_layout.addLayout(viewer_row)
+        # Placeholder until a batch finishes; _show_batch_results replaces it.
+        self.results_page_layout.addWidget(QLabel("No batch has run in this session."))
         self.results_page_layout.addStretch()
 
         self._register_page("results", page)
@@ -2006,7 +1978,7 @@ class DTIALPSApplication(QMainWindow):
         fit reads the viewport size). Folder resolution is the explicit argument,
         else the current batch's output dir; with neither, the empty page shows.
         """
-        self._show_results_viewing()
+        self._show_page("results_viewing")
 
         if output_folder is None and self.batch_state:
             output_folder = self.batch_state.config.output_dir
@@ -2442,7 +2414,7 @@ class DTIALPSApplication(QMainWindow):
 
         # No stage-button reset (status coloring dropped, Decision 6).
 
-        self._show_console()
+        self._show_page("console")
 
         self.result_queue = queue.Queue()
         self.cancel_event = threading.Event()
@@ -2553,8 +2525,7 @@ class DTIALPSApplication(QMainWindow):
         column widths/alignments (``_BATCH_COLUMN_LAYOUT``), the footer buttons,
         and the "Results saved to:" label.
         """
-        # Switch to the results stage (last stage, index varies by mode).
-        self._show_stage(len(self.stage_buttons) - 1)
+        self._show_page("results")
 
         self._clear_layout(self.results_page_layout)
 
