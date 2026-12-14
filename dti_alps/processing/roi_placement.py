@@ -12,7 +12,7 @@ ALPS formula reads:
   FA, and the lambda2/lambda3 > 1.8 crossing-fiber penalty, Georgiopoulos et
   al. 2024);
 - placement search -- find_mask_centroid and the joint adaptive_roi_pair_placement
-  that maximizes paired fiber purity within a Y/Z-drift constraint.
+  that maximizes paired fiber purity within a Y/Z pair-offset constraint.
 
 The functions are pure (arrays in -> masks/tuples out); the IO shells that load
 FA/V1/L2/L3 and save masks live in the registration backend and reanalysis.
@@ -285,8 +285,8 @@ def adaptive_roi_pair_placement(
     search_x: int = 3,
     search_y: int = 1,
     search_z: int = 2,
-    max_y_drift: int = 1,
-    max_z_drift: int = 1,
+    max_pair_y_offset: int = 1,
+    max_pair_z_offset: int = 1,
     shape_type: str = "sphere",
     l2_data: np.ndarray | None = None,
     l3_data: np.ndarray | None = None,
@@ -323,10 +323,10 @@ def adaptive_roi_pair_placement(
         Search range in Y direction (voxels), default 1
     search_z : int
         Search range in Z direction (voxels), default 2
-    max_y_drift : int
+    max_pair_y_offset : int
         Maximum allowed Y-coordinate difference between proj and assoc ROIs (voxels).
         Default 1.
-    max_z_drift : int
+    max_pair_z_offset : int
         Maximum allowed Z-coordinate difference between proj and assoc ROIs (voxels).
         Default 1.
     shape_type : str
@@ -411,10 +411,10 @@ def adaptive_roi_pair_placement(
     # Search all valid (proj, assoc) pairs using precomputed scores
     for test_proj, (proj_purity, proj_score) in proj_scores.items():
         for test_assoc, (assoc_purity, assoc_score) in assoc_scores.items():
-            # Check Y and Z drift constraint between proj and assoc
-            y_drift = abs(test_assoc[1] - test_proj[1])
-            z_drift = abs(test_assoc[2] - test_proj[2])
-            if y_drift > max_y_drift or z_drift > max_z_drift:
+            # Check Y and Z pair-offset constraint between proj and assoc
+            pair_y_offset = abs(test_assoc[1] - test_proj[1])
+            pair_z_offset = abs(test_assoc[2] - test_proj[2])
+            if pair_y_offset > max_pair_y_offset or pair_z_offset > max_pair_z_offset:
                 continue
 
             # Combined score: geometric mean of individual scores

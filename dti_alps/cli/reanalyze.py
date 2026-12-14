@@ -133,18 +133,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help=f"Adaptive search window in Z {search_help_suffix}",
     )
     parser.add_argument(
-        "--max-y-drift",
+        "--max-pair-y-offset",
         type=validate_search_value,
-        default=search_defaults.max_y_drift,
+        default=search_defaults.max_pair_y_offset,
         metavar="N",
-        help=f"Max association-ROI Y drift from projection ROI {search_help_suffix}",
+        help=f"Max Y offset between the projection and association ROIs {search_help_suffix}",
     )
     parser.add_argument(
-        "--max-z-drift",
+        "--max-pair-z-offset",
         type=validate_search_value,
-        default=search_defaults.max_z_drift,
+        default=search_defaults.max_pair_z_offset,
         metavar="N",
-        help=f"Max association-ROI Z drift from projection ROI {search_help_suffix}",
+        help=f"Max Z offset between the projection and association ROIs {search_help_suffix}",
     )
 
     parser.add_argument(
@@ -174,8 +174,8 @@ def execute(args: argparse.Namespace) -> int:
         search_x=args.search_x,
         search_y=args.search_y,
         search_z=args.search_z,
-        max_y_drift=args.max_y_drift,
-        max_z_drift=args.max_z_drift,
+        max_pair_y_offset=args.max_pair_y_offset,
+        max_pair_z_offset=args.max_pair_z_offset,
     )
 
     # Build list of ROI shapes from all specified flags

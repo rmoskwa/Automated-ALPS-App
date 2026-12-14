@@ -294,14 +294,14 @@ def test_envelope_flags_parse_to_ints():
             "2",
             "--search-z",
             "3",
-            "--max-y-drift",
+            "--max-pair-y-offset",
             "2",
-            "--max-z-drift",
+            "--max-pair-z-offset",
             "4",
         ],
     )
     assert (args.search_x, args.search_y, args.search_z) == (4, 2, 3)
-    assert (args.max_y_drift, args.max_z_drift) == (2, 4)
+    assert (args.max_pair_y_offset, args.max_pair_z_offset) == (2, 4)
 
 
 def test_envelope_flags_default_to_historical_values():
@@ -310,11 +310,11 @@ def test_envelope_flags_default_to_historical_values():
     assert args.search_x == default.search_x
     assert args.search_y == default.search_y
     assert args.search_z == default.search_z
-    assert args.max_y_drift == default.max_y_drift
-    assert args.max_z_drift == default.max_z_drift
+    assert args.max_pair_y_offset == default.max_pair_y_offset
+    assert args.max_pair_z_offset == default.max_pair_z_offset
 
 
-@pytest.mark.parametrize("flag", ["--search-x", "--search-z", "--max-y-drift"])
+@pytest.mark.parametrize("flag", ["--search-x", "--search-z", "--max-pair-y-offset"])
 @pytest.mark.parametrize("bad", ["0", "5"])
 def test_out_of_range_envelope_flag_rejected(flag, bad):
     with pytest.raises(SystemExit):
@@ -336,7 +336,7 @@ def test_reanalyze_subject_forwards_search_to_placement(tmp_path, monkeypatch):
 
     monkeypatch.setattr(reanalysis, "place_rois_in_native", spy)
 
-    envelope = AdaptiveSearchConfig(search_x=4, max_z_drift=3)
+    envelope = AdaptiveSearchConfig(search_x=4, max_pair_z_offset=3)
     reanalyze_subject(
         subject_id="sub-01",
         subject_dir=subject_dir,

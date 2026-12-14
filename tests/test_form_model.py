@@ -151,12 +151,12 @@ class TestBuildBatchState:
             search_x=4,
             search_y=2,
             search_z=1,
-            max_y_drift=3,
-            max_z_drift=2,
+            max_pair_y_offset=3,
+            max_pair_z_offset=2,
         )
         cfg = build_batch_state(form, []).config
         assert cfg.adaptive_search == AdaptiveSearchConfig(
-            search_x=4, search_y=2, search_z=1, max_y_drift=3, max_z_drift=2
+            search_x=4, search_y=2, search_z=1, max_pair_y_offset=3, max_pair_z_offset=2
         )
 
     def test_adaptive_search_unset_form_yields_defaults(self):
@@ -566,8 +566,8 @@ class TestGuiToProtocolConvergence:
             search_x=4,
             search_y=2,
             search_z=3,
-            max_y_drift=2,
-            max_z_drift=4,
+            max_pair_y_offset=2,
+            max_pair_z_offset=4,
             output_dir="/home/someone/out",
             staging_enabled=True,
             staging_dir_raw="/fast/local",

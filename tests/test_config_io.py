@@ -52,7 +52,7 @@ def _all_non_default_config() -> BatchConfig:
         alps_method="ALPS-PAS",
         adaptive_roi_placement="Standard",
         adaptive_search=AdaptiveSearchConfig(
-            search_x=4, search_y=2, search_z=3, max_y_drift=2, max_z_drift=4
+            search_x=4, search_y=2, search_z=3, max_pair_y_offset=2, max_pair_z_offset=4
         ),
         output_config=OutputConfig(denoised_dwi=False, tensor=False, log_file=False),
         # Run placement -- must NOT survive a round trip through the file.

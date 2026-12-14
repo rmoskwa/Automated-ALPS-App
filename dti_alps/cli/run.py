@@ -317,8 +317,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         ("--search-x", "Adaptive search window in X"),
         ("--search-y", "Adaptive search window in Y"),
         ("--search-z", "Adaptive search window in Z"),
-        ("--max-y-drift", "Max association-ROI Y drift from projection ROI"),
-        ("--max-z-drift", "Max association-ROI Z drift from projection ROI"),
+        ("--max-pair-y-offset", "Max Y offset between the projection and association ROIs"),
+        ("--max-pair-z-offset", "Max Z offset between the projection and association ROIs"),
     ):
         roi.add_argument(
             flag,
@@ -475,8 +475,8 @@ def _apply_roi(config: BatchConfig, args: argparse.Namespace) -> None:
         "search_x": args.search_x,
         "search_y": args.search_y,
         "search_z": args.search_z,
-        "max_y_drift": args.max_y_drift,
-        "max_z_drift": args.max_z_drift,
+        "max_pair_y_offset": args.max_pair_y_offset,
+        "max_pair_z_offset": args.max_pair_z_offset,
     }
     if any(v is not None for v in overrides.values()):
         config.adaptive_search = AdaptiveSearchConfig(

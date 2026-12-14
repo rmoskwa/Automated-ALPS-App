@@ -148,9 +148,9 @@ class AdaptiveSearchConfig:
     - ``search_x`` / ``search_y`` / ``search_z``: the per-ROI search window --
       how far (in voxels) each ROI may independently move from its template
       centroid.
-    - ``max_y_drift`` / ``max_z_drift``: the pair drift constraint -- how far the
+    - ``max_pair_y_offset`` / ``max_pair_z_offset``: the pair-offset constraint -- how far the
       association ROI may diverge from the projection ROI on each axis. Kept
-      independent so asymmetric Y-vs-Z drift is expressible.
+      independent so an asymmetric Y-vs-Z offset is expressible.
 
     Defaults are the historical hard-coded ``3 / 1 / 2 / 1 / 1`` values, so an
     envelope left untouched reproduces today's placement. ``__post_init__``
@@ -162,12 +162,12 @@ class AdaptiveSearchConfig:
     search_x: int = 3
     search_y: int = 1
     search_z: int = 2
-    max_y_drift: int = 1
-    max_z_drift: int = 1
+    max_pair_y_offset: int = 1
+    max_pair_z_offset: int = 1
 
     def __post_init__(self) -> None:
         low, high = ADAPTIVE_SEARCH_RANGE
-        for name in ("search_x", "search_y", "search_z", "max_y_drift", "max_z_drift"):
+        for name in ("search_x", "search_y", "search_z", "max_pair_y_offset", "max_pair_z_offset"):
             value = getattr(self, name)
             if not (low <= value <= high):
                 raise ValueError(
