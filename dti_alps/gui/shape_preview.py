@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 
 from .shape_preview_model import (
     DEFAULT_PREVIEW_VOXEL_SIZE,
-    PREVIEW_VOXEL_SIZE_RANGE,
+    PREVIEW_VOXEL_SIZE_RANGES,
     PREVIEW_VOXEL_SIZE_STEP,
     ShapePreview,
     build_shape_preview,
@@ -70,7 +70,8 @@ class _ShapePreviewCanvas(QWidget):
         )
         cx, cy = self.width() / 2, self.height() / 2
         half_height_px = preview.view_half_height_mm * scale
-        voxel_px = preview.voxel_size_mm * scale
+        voxel_w_px = preview.voxel_size_mm[0] * scale
+        voxel_h_px = preview.voxel_size_mm[1] * scale
         ink = self.palette().windowText().color()
 
         for band in preview.bands:
@@ -92,13 +93,13 @@ class _ShapePreviewCanvas(QWidget):
             grid = QColor(ink)
             grid.setAlpha(_GRID_ALPHA)
             painter.setPen(QPen(grid, 1))
-            columns = int(band_rect.width() / voxel_px / 2) + 1
+            columns = int(band_rect.width() / voxel_w_px / 2) + 1
             for k in range(-columns, columns + 1):
-                x = band_cx + (k + 0.5) * voxel_px
+                x = band_cx + (k + 0.5) * voxel_w_px
                 painter.drawLine(QPointF(x, band_rect.top()), QPointF(x, band_rect.bottom()))
-            rows = int(half_height_px / voxel_px) + 1
+            rows = int(half_height_px / voxel_h_px) + 1
             for k in range(-rows, rows + 1):
-                y = cy + (k + 0.5) * voxel_px
+                y = cy + (k + 0.5) * voxel_h_px
                 painter.drawLine(QPointF(band_rect.left(), y), QPointF(band_rect.right(), y))
             painter.restore()
 
@@ -108,10 +109,10 @@ class _ShapePreviewCanvas(QWidget):
             for dx, dy in preview.voxels:
                 painter.fillRect(
                     QRectF(
-                        band_cx + (dx - 0.5) * voxel_px,
-                        cy - (dy + 0.5) * voxel_px,
-                        voxel_px,
-                        voxel_px,
+                        band_cx + (dx - 0.5) * voxel_w_px,
+                        cy - (dy + 0.5) * voxel_h_px,
+                        voxel_w_px,
+                        voxel_h_px,
                     ).adjusted(0.5, 0.5, -0.5, -0.5),
                     voxel_fill,
                 )
@@ -145,10 +146,11 @@ class _ShapePreviewCanvas(QWidget):
 
 class ShapePreviewPanel(QGroupBox):
     """
-    The preview column: voxel-size spin box, schematic canvas and captions.
+    The preview column: X / Y / Z voxel-size spin boxes, schematic canvas and captions.
 
-    The tab calls :meth:`set_inputs` whenever the editor's draft changes. The preview voxel size is this panel's own
-    input — a preview aid that is never persisted and never reaches the engine.
+    The tab calls :meth:`set_inputs` whenever the editor's draft changes. The preview voxel
+    size is this panel's own input — a preview aid that is never persisted and never
+    reaches the engine.
     """
 
     def __init__(self, parent: QWidget | None = None):
@@ -159,15 +161,25 @@ class ShapePreviewPanel(QGroupBox):
 
         voxel_row = QHBoxLayout()
         voxel_row.addWidget(QLabel("Preview voxel size (mm):"))
-        low, high = PREVIEW_VOXEL_SIZE_RANGE
-        self.voxel_size_spin = QDoubleSpinBox()
-        self.voxel_size_spin.setDecimals(1)
-        self.voxel_size_spin.setRange(low, high)
-        self.voxel_size_spin.setSingleStep(PREVIEW_VOXEL_SIZE_STEP)
-        self.voxel_size_spin.setValue(DEFAULT_PREVIEW_VOXEL_SIZE)
-        self.voxel_size_spin.setToolTip("Isotropic voxel size used for this preview only")
-        self.voxel_size_spin.valueChanged.connect(self._render)
-        voxel_row.addWidget(self.voxel_size_spin)
+        self.voxel_size_spins: list[QDoubleSpinBox] = []
+        tooltips = (
+            "Voxel width along X (left-right), for this preview only",
+            "Voxel height along Y (anterior-posterior), for this preview only",
+            "Slice thickness along Z (through-plane): changes only the voxel total",
+        )
+        for axis, (low, high), default, tooltip in zip(
+            "XYZ", PREVIEW_VOXEL_SIZE_RANGES, DEFAULT_PREVIEW_VOXEL_SIZE, tooltips, strict=True
+        ):
+            spin = QDoubleSpinBox()
+            spin.setDecimals(1)
+            spin.setRange(low, high)
+            spin.setSingleStep(PREVIEW_VOXEL_SIZE_STEP)
+            spin.setValue(default)
+            spin.setToolTip(tooltip)
+            spin.valueChanged.connect(self._render)
+            voxel_row.addWidget(QLabel(axis))
+            voxel_row.addWidget(spin)
+            self.voxel_size_spins.append(spin)
         voxel_row.addStretch()
         layout.addLayout(voxel_row)
 
@@ -187,7 +199,7 @@ class ShapePreviewPanel(QGroupBox):
         if self._build is None:
             return
         # Rounded to the spin box's one decimal: 1.7 must not arrive as 1.7000000000000002.
-        voxel_size_mm = round(self.voxel_size_spin.value(), 1)
+        voxel_size_mm = tuple(round(spin.value(), 1) for spin in self.voxel_size_spins)
         preview = self._build(voxel_size_mm=voxel_size_mm)
         self._canvas.set_preview(preview)
         self._count_label.setText(f"{preview.count_caption} — {preview.snap_hint}")

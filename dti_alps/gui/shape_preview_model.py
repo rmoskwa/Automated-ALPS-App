@@ -36,12 +36,12 @@ _VIEW_HALF_WIDTH_MM = BAND_CENTRE_SPACING_MM / 2 + BAND_WIDTH_MM / 2 + 3.0
 _VIEW_MIN_HALF_HEIGHT_MM = 14.0
 _VIEW_MARGIN_MM = 2.0
 
-# --- Preview voxel size (PRD 0025, Decision 19) ---------------------------- #
-# One isotropic value, a preview aid only: never persisted, never sent to the
-# engine.
-PREVIEW_VOXEL_SIZE_RANGE = (1.0, 3.0)
+# --- Preview voxel size (PRD 0025 Decision 19, amended by PRD 0026) -------- #
+# Three independent values (x, y, z), a preview aid only: entered by hand, never
+# persisted, never sent to the engine. Z reaches 6.0 mm for thick clinical slices.
+PREVIEW_VOXEL_SIZE_RANGES: tuple[tuple[float, float], ...] = ((1.0, 3.0), (1.0, 3.0), (1.0, 6.0))
 PREVIEW_VOXEL_SIZE_STEP = 0.1
-DEFAULT_PREVIEW_VOXEL_SIZE = 2.0
+DEFAULT_PREVIEW_VOXEL_SIZE = (2.0, 2.0, 2.0)
 
 SNAP_HINT = "sizes are snapped to whole voxels"
 
@@ -67,14 +67,14 @@ class ShapePreview:
     Everything the preview widget paints, in millimetres and voxel offsets.
 
     The draft is drawn once per band, centred on a voxel at the band's centre:
-    ``voxels`` are ``(dx, dy)`` offsets from that centre voxel, each a
-    ``voxel_size_mm`` square, and the ideal outline is a circle of radius
+    ``voxels`` are ``(dx, dy)`` offsets from that centre voxel, each an
+    ``x`` by ``y`` rectangle of ``voxel_size_mm`` (``z`` is through-plane), and the ideal outline is a circle of radius
     ``outline_half_extent_mm`` (sphere) or a square of that half side (square)
     about the same point.
     """
 
     kind: str
-    voxel_size_mm: float
+    voxel_size_mm: tuple[float, float, float]
     outline_half_extent_mm: float
     # Mask voxels on the centroid slice. For a sphere this is its cross-section.
     voxels: tuple[tuple[int, int], ...]
@@ -95,23 +95,21 @@ def _plural(count: int, noun: str) -> str:
 def build_shape_preview(
     kind: str,
     size_mm: float,
-    voxel_size_mm: float,
+    voxel_size_mm: tuple[float, float, float],
 ) -> ShapePreview:
     """
-    Build the preview of one draft shape on an isotropic ``voxel_size_mm`` grid.
+    Build the preview of one draft shape on a ``voxel_size_mm`` (x, y, z) grid.
 
-    ``size_mm`` is the sphere's radius or the square's side length.
+    ``size_mm`` is the sphere's radius or the square's side length. X and Y are
+    in-plane; Z is through-plane, so it changes only the voxel total.
     """
     # A synthetic grid just big enough to hold the shape around its centre voxel
-    # (``size_mm`` bounds the reach from the centre for both kinds).
-    reach = int(size_mm / voxel_size_mm) + 1
-    side = 2 * reach + 1
-    centre = (reach, reach, reach)
-    mask = create_shape_mask(
-        kind, (side, side, side), centre, size_mm, (voxel_size_mm, voxel_size_mm, voxel_size_mm)
-    )
-    xs, ys = np.nonzero(mask[:, :, reach])
-    voxels = tuple((int(x) - reach, int(y) - reach) for x, y in zip(xs, ys, strict=True))
+    # (``size_mm`` bounds the reach from the centre for both kinds), sized per axis.
+    reach = tuple(int(size_mm / side_mm) + 1 for side_mm in voxel_size_mm)
+    mask = create_shape_mask(kind, tuple(2 * r + 1 for r in reach), reach, size_mm, voxel_size_mm)
+    rx, ry, rz = reach
+    xs, ys = np.nonzero(mask[:, :, rz])
+    voxels = tuple((int(x) - rx, int(y) - ry) for x, y in zip(xs, ys, strict=True))
     total_voxels = int(mask.sum())
 
     if kind == "sphere":
@@ -122,7 +120,7 @@ def build_shape_preview(
         count_caption = _plural(total_voxels, "voxel")
 
     # Vertical reach: the outline or the voxel blocks, whichever is larger.
-    voxel_reach = (max(abs(dy) for _, dy in voxels) + 0.5) * voxel_size_mm
+    voxel_reach = (max(abs(dy) for _, dy in voxels) + 0.5) * voxel_size_mm[1]
     y_reach = max(half_extent, voxel_reach)
 
     return ShapePreview(
