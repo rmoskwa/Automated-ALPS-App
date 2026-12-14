@@ -1471,13 +1471,7 @@ class DTIALPSApplication(QMainWindow):
     def _create_roi_page(self):
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.addWidget(
-            QLabel(
-                "Configure parameters for ROI placement.\n"
-                "ROI templates are transformed to native space using the inverse warp\n"
-                "from registration, then spherical ROIs are created at the centroids."
-            )
-        )
+        layout.addWidget(QLabel("Configure parameters for ROI placement."))
 
         param_group = QGroupBox("ROI Placement Parameters")
         params = QGridLayout(param_group)
