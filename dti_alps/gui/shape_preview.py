@@ -127,18 +127,6 @@ class _ShapePreviewCanvas(QWidget):
                 band.name,
             )
 
-        # Millimetre scale bar, bottom-left of the schematic.
-        bar_px = preview.scale_bar_mm * scale
-        left = cx - preview.view_half_width_mm * scale + 6
-        bottom = cy + half_height_px - 8
-        painter.setPen(QPen(ink, 2))
-        painter.drawLine(QPointF(left, bottom), QPointF(left + bar_px, bottom))
-        painter.setPen(ink)
-        painter.drawText(
-            QRectF(left, bottom - 20, max(bar_px, 60), 18),
-            Qt.AlignLeft | Qt.AlignBottom,
-            f"{preview.scale_bar_mm:g} mm",
-        )
         painter.end()
 
     @staticmethod

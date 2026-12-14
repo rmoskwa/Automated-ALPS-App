@@ -29,8 +29,6 @@ BAND_WIDTH_MM = 10.0
 BAND_GAP_MM = 2.0
 BAND_CENTRE_SPACING_MM = BAND_WIDTH_MM + BAND_GAP_MM
 
-SCALE_BAR_MM = 5.0
-
 # The schematic always shows at least this much on either side of the band
 # centres' midline (X) and of the ROI centres (Y); Y grows when a large shape
 # would not fit.
@@ -88,7 +86,6 @@ class ShapePreview:
     view_half_height_mm: float
     bands: tuple[FibreBand, FibreBand] = FIBRE_BANDS
     snap_hint: str = SNAP_HINT
-    scale_bar_mm: float = SCALE_BAR_MM
 
 
 def _plural(count: int, noun: str) -> str:
