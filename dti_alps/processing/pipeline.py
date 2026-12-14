@@ -769,25 +769,35 @@ class PipelineRunner:
         Execute an ROI-only run: import the fitted maps, then place and calculate.
 
         Denoising, Gibbs ringing removal, preprocessing and DTI fitting never
-        run. Registration is skipped because the import brought a warp with it.
-        The import is not a stage: it reports through ``Log`` alone.
+        run. Registration runs only when the import brought no warp with it,
+        building its brain mask from the preprocessed DWI where it lies in the
+        fitted-maps folder. The import is not a stage: it reports through
+        ``Log`` alone.
 
         Returns
         -------
         bool
-            True if the import and both stages completed successfully
+            True if the import and every stage that ran completed successfully
         """
         from .fitted_maps import FittedMapsError, import_fitted_maps
 
         try:
-            import_fitted_maps(self.state, self._log)
+            inspection = import_fitted_maps(self.state, self._log)
         except (FittedMapsError, OSError) as e:
             self._log(f"ERROR: could not import the fitted maps: {e}")
             return False
-        self._log("Reusing the imported registration warp; registration skipped")
 
         if self.cancelled:
             return False
+
+        if inspection.reuses_warp:
+            self._log("Reusing the imported registration warp; registration skipped")
+        else:
+            self._log("The fitted-maps folder has no registration warp; registering")
+            if not self.run_registration():
+                return False
+            if self.cancelled:
+                return False
 
         if not self.run_roi_placement():
             return False

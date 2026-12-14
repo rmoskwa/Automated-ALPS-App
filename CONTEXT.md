@@ -277,12 +277,13 @@ The typed protocol a background worker sends to a front end. Produced in `proces
 
 ## Preflight
 
-- **Preflight** — `processing/commands.preflight(use_synb0) -> list[str]`: the external
-  commands the chosen route invokes but cannot find on PATH. It lives in the **engine**
+- **Preflight** — `processing/commands.preflight(use_synb0, start_from, reuses_warp) ->
+  list[str]`: the external commands this run invokes but cannot find on PATH. It lives in the **engine**
   so both front ends ask the identical question; only the reaction differs — `run`
   prints a report and exits 3, the GUI raises a `NAV_NONE` Blocker that disables Run.
   The route matters (synB0 drops `dwifslpreproc` and demands `eddy`). So does the start
-  point: an ROI-only run needs only the registration and warp tools. The adapter does
+  point: an ROI-only run needs only the FSL registration and warp tools, plus
+  `dwi2mask` when the fitted-maps folder has no warp to reuse. The adapter does
   the PATH probe and passes `missing_tools` in, keeping the form model pure.
 
 ## The readiness strip (GUI adapter)

@@ -58,7 +58,7 @@ def cohort(tmp_path):
 @pytest.fixture
 def tools_present(monkeypatch):
     """Preflight passes, so tests exercise the run rather than the environment."""
-    monkeypatch.setattr(run_verb, "preflight", lambda use_synb0: [])
+    monkeypatch.setattr(run_verb, "preflight", lambda *facts: [])
 
 
 # ---------------------------------------------------------------------------
@@ -617,7 +617,7 @@ class TestExitCodes:
         assert not (tmp_path / "out").exists()
 
     def test_missing_tools_are_exit_three(self, cohort, tmp_path, monkeypatch, capsys):
-        monkeypatch.setattr(run_verb, "preflight", lambda use_synb0: ["fnirt", "dwi2mask"])
+        monkeypatch.setattr(run_verb, "preflight", lambda *facts: ["fnirt", "dwi2mask"])
 
         code = run_verb.execute(
             _parse("--subjects", str(cohort), "--output", str(tmp_path / "out"))
@@ -628,7 +628,7 @@ class TestExitCodes:
         assert "fnirt" in err and "dwi2mask" in err
 
     def test_preflight_runs_before_any_data_is_touched(self, cohort, tmp_path, monkeypatch):
-        monkeypatch.setattr(run_verb, "preflight", lambda use_synb0: ["fnirt"])
+        monkeypatch.setattr(run_verb, "preflight", lambda *facts: ["fnirt"])
         output = tmp_path / "out"
 
         run_verb.execute(_parse("--subjects", str(cohort), "--output", str(output)))
@@ -666,7 +666,7 @@ class TestDryRun:
     def test_reports_preflight_and_exits_three_when_tools_are_missing(
         self, cohort, tmp_path, monkeypatch, capsys
     ):
-        monkeypatch.setattr(run_verb, "preflight", lambda use_synb0: ["fnirt"])
+        monkeypatch.setattr(run_verb, "preflight", lambda *facts: ["fnirt"])
 
         code = run_verb.execute(
             _parse("--subjects", str(cohort), "--output", str(tmp_path / "o"), "--dry-run")

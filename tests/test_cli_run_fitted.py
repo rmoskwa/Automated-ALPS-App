@@ -11,12 +11,19 @@ import json
 import pytest
 
 from dti_alps.cli import run as run_verb
-from dti_alps.cli.main import EXIT_OK, EXIT_USAGE, build_parser
+from dti_alps.cli.main import EXIT_OK, EXIT_PREFLIGHT, EXIT_USAGE, build_parser
 from dti_alps.processing import pipeline
 from dti_alps.processing.config_io import write_protocol
 from dti_alps.processing.registration.fsl import FSLRegistration
 from dti_alps.processing.state import BatchConfig
-from tests.test_roi_only_run import SUBJECT, WarpingToolRunner, make_fitted_folder, snapshot
+from tests.test_roi_only_run import (
+    SUBJECT,
+    RegisteringToolRunner,
+    make_fitted_folder,
+    snapshot,
+)
+
+FSL_TOOLS = {"flirt", "fnirt", "invwarp", "applywarp", "fslmaths"}
 
 
 def _parse(*argv):
@@ -26,9 +33,29 @@ def _parse(*argv):
 @pytest.fixture
 def toolchain(monkeypatch, tmp_path):
     """Preflight passes, and every external command goes to a recording fake."""
-    monkeypatch.setattr(run_verb, "preflight", lambda use_synb0: [])
+    monkeypatch.setattr(run_verb, "preflight", lambda *facts: [])
     monkeypatch.setattr(FSLRegistration, "_get_fsl_bin_dir", lambda self: tmp_path / "fslbin")
-    monkeypatch.setattr(pipeline, "SubprocessToolRunner", WarpingToolRunner)
+    monkeypatch.setattr(FSLRegistration, "check_available", lambda self: (True, []))
+    monkeypatch.setattr(
+        FSLRegistration, "get_template_path", lambda self: tmp_path / "JHU-ICBM-FA-1mm.nii.gz"
+    )
+    monkeypatch.setattr(pipeline, "SubprocessToolRunner", RegisteringToolRunner)
+
+
+@pytest.fixture
+def path_with(monkeypatch, toolchain):
+    """The real preflight, against a PATH holding only the names given."""
+    import shutil
+
+    from dti_alps.processing import commands
+
+    def _install(*names):
+        monkeypatch.setattr(run_verb, "preflight", commands.preflight)
+        monkeypatch.setattr(
+            shutil, "which", lambda name: f"/usr/bin/{name}" if name in names else None
+        )
+
+    return _install
 
 
 class TestFlagCoherence:
@@ -172,3 +199,97 @@ class TestRun:
         assert str(folder) in out
         assert "reusing existing warp" in out
         assert not output.exists()
+
+
+class TestWithoutAWarp:
+    def test_registers_and_writes_a_results_folder(self, tmp_path, toolchain):
+        folder = make_fitted_folder(tmp_path, warp=False)
+        output = tmp_path / "out"
+        before = snapshot(folder)
+
+        code = run_verb.execute(_parse("--fitted", str(folder), "--output", str(output)))
+
+        assert code == EXIT_OK
+        marker = json.loads((output / SUBJECT / "alps_result.json").read_text())
+        assert marker["status"] == "completed"
+        assert (
+            output / SUBJECT / "registration" / f"{SUBJECT}_jhu2subject_warp_coef.nii.gz"
+        ).is_file()
+        assert not list(output.rglob("*dwi_preproc*"))
+        assert snapshot(folder) == before
+
+    def test_dry_run_says_registration_will_run(self, tmp_path, toolchain, capsys):
+        folder = make_fitted_folder(tmp_path, warp=False)
+        output = tmp_path / "out"
+
+        code = run_verb.execute(
+            _parse("--fitted", str(folder), "--output", str(output), "--dry-run")
+        )
+
+        out = capsys.readouterr().out
+        assert code == EXIT_OK
+        assert "reusing existing warp" not in out
+        assert "registration: will run" in out
+        assert "scan7_dwi_preproc.nii.gz" in out
+        assert not output.exists()
+
+    def test_neither_a_warp_nor_the_dwi_is_an_error_and_writes_nothing(
+        self, tmp_path, toolchain, capsys
+    ):
+        folder = make_fitted_folder(tmp_path, warp=False)
+        for path in folder.glob("scan7_*_preproc*"):
+            path.unlink()
+        output = tmp_path / "out"
+
+        code = run_verb.execute(_parse("--fitted", str(folder), "--output", str(output)))
+
+        err = capsys.readouterr().err
+        assert code == EXIT_USAGE
+        for pattern in ("*_dwi_preproc.nii.gz", "*_bvecs_preproc", "*_bvals_preproc"):
+            assert pattern in err
+        assert not output.exists()
+
+
+class TestPreflight:
+    @pytest.mark.parametrize("warp", [True, False])
+    def test_the_verb_passes_the_start_point_and_the_warp_reuse(
+        self, tmp_path, toolchain, monkeypatch, warp
+    ):
+        asked = []
+        monkeypatch.setattr(run_verb, "preflight", lambda *facts: asked.append(facts) or [])
+        folder = make_fitted_folder(tmp_path, warp=warp)
+
+        run_verb.execute(
+            _parse("--fitted", str(folder), "--output", str(tmp_path / "out"), "--dry-run")
+        )
+
+        assert asked == [(False, "fitted", warp)]
+
+    def test_reusing_a_warp_succeeds_with_fsl_and_no_mrtrix(self, tmp_path, path_with):
+        path_with(*FSL_TOOLS)
+        folder = make_fitted_folder(tmp_path)
+        output = tmp_path / "out"
+
+        code = run_verb.execute(_parse("--fitted", str(folder), "--output", str(output)))
+
+        assert code == EXIT_OK
+        assert (output / "alps_results.csv").is_file()
+
+    def test_without_a_warp_a_missing_dwi2mask_stops_the_run(self, tmp_path, path_with, capsys):
+        path_with(*FSL_TOOLS)
+        folder = make_fitted_folder(tmp_path, warp=False)
+        output = tmp_path / "out"
+
+        code = run_verb.execute(_parse("--fitted", str(folder), "--output", str(output)))
+
+        assert code == EXIT_PREFLIGHT
+        assert "dwi2mask" in capsys.readouterr().err
+        assert not output.exists()
+
+    def test_without_a_warp_dwi2mask_is_the_only_mrtrix_tool_needed(self, tmp_path, path_with):
+        path_with(*FSL_TOOLS, "dwi2mask")
+        folder = make_fitted_folder(tmp_path, warp=False)
+
+        code = run_verb.execute(_parse("--fitted", str(folder), "--output", str(tmp_path / "out")))
+
+        assert code == EXIT_OK

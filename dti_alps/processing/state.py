@@ -7,7 +7,7 @@ batch configuration, and processing results.
 
 import os
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import results_layout
 from .constants import (
@@ -85,6 +85,14 @@ class OutputConfig:
         return cls(**{k: v for k, v in data.items() if hasattr(cls, k)})
 
 
+class BrainMaskSource(NamedTuple):
+    """The preprocessed DWI series ``dwi2mask`` builds the brain mask from."""
+
+    dwi: str
+    bvecs: str
+    bvals: str
+
+
 @dataclass
 class PipelineState:
     """
@@ -102,6 +110,10 @@ class PipelineState:
     # run, whose input is the fitted-maps folder).
     start_from: str = START_FROM_RAW
     fitted_dir: str | None = None
+    # Set by an ROI-only run that must register: the preprocessed DWI and
+    # gradients in the fitted-maps folder, read in place. None means the
+    # subject's own preprocessing outputs (see brain_mask_inputs).
+    brain_mask_source: BrainMaskSource | None = None
 
     # Denoising parameters
     run_denoising: bool = True
@@ -207,6 +219,23 @@ class PipelineState:
     def get_output_path(self, suffix: str) -> str:
         """Generate output file path with prefix and suffix."""
         return os.path.join(self.output_dir, f"{self.output_prefix}_{suffix}")
+
+    def brain_mask_inputs(self) -> BrainMaskSource:
+        """
+        The series registration hands to ``dwi2mask``.
+
+        The subject's own preprocessing outputs, unless ``brain_mask_source``
+        names a series to read elsewhere. Kept apart from
+        ``preprocessed_dwi_path`` because that path is an output this run may
+        delete under the retention flags; a source read in place never is.
+        """
+        if self.brain_mask_source is not None:
+            return self.brain_mask_source
+        return BrainMaskSource(
+            dwi=self.preprocessed_dwi_path or self.get_output_path("dwi_preproc.nii.gz"),
+            bvecs=self.get_output_path("bvecs_preproc"),
+            bvals=self.get_output_path("bvals_preproc"),
+        )
 
     def setup_output_paths(self) -> None:
         """Set up all intermediate output file paths."""

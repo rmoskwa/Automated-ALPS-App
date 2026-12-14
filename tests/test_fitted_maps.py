@@ -21,14 +21,25 @@ from dti_alps.processing.state import BatchConfig
 LAB_SUFFIXES = ("FA", "tensor", "V1")
 PAS_SUFFIXES = ("L2", "L3", "V2", "V3")
 WARP = "jhu2subject_warp_coef"
+DWI_NAMES = ("dwi_preproc.nii.gz", "bvecs_preproc", "bvals_preproc")
+DWI_SUFFIXES = ("dwi_preproc", "bvecs_preproc", "bvals_preproc")
 
 
-def make_folder(tmp_path, suffixes=LAB_SUFFIXES + PAS_SUFFIXES, warp=True, prefix="scan7"):
-    """A fitted-maps folder of empty files named with the pipeline's suffixes."""
+def make_folder(
+    tmp_path, suffixes=LAB_SUFFIXES + PAS_SUFFIXES, warp=True, prefix="scan7", dwi=DWI_NAMES
+):
+    """
+    A fitted-maps folder of empty files named with the pipeline's suffixes.
+
+    With a warp it holds no preprocessed DWI; without one it holds the ``dwi``
+    names given.
+    """
     folder = tmp_path / "fitted" / "sub-01"
     folder.mkdir(parents=True)
     for suffix in suffixes:
         (folder / f"{prefix}_{suffix}.nii.gz").write_bytes(b"")
+    for name in () if warp else dwi:
+        (folder / f"{prefix}_{name}").write_bytes(b"")
     if warp:
         (folder / "registration").mkdir()
         (folder / "registration" / f"{prefix}_{WARP}.nii.gz").write_bytes(b"")
@@ -100,13 +111,44 @@ class TestInspection:
         ]
         assert inspection.ok is False
 
-    def test_no_warp_means_no_reuse(self, tmp_path):
+    def test_with_a_warp_the_dwi_and_gradients_are_not_required(self, tmp_path):
+        folder = make_folder(tmp_path)
+
+        inspection = inspect_fitted_maps(str(folder), "Both")
+
+        assert inspection.registration_inputs == ()
+        assert inspection.ok is True
+
+    def test_without_a_warp_the_dwi_and_gradients_are_required(self, tmp_path):
         folder = make_folder(tmp_path, warp=False)
 
         inspection = inspect_fitted_maps(str(folder), "Both")
 
         assert inspection.warp.status == MISSING
         assert inspection.reuses_warp is False
+        assert {f.suffix: f.status for f in inspection.registration_inputs} == dict.fromkeys(
+            DWI_SUFFIXES, FOUND
+        )
+        assert inspection.registration_inputs[0].path == str(folder / "scan7_dwi_preproc.nii.gz")
+        assert inspection.ok is True
+
+    @pytest.mark.parametrize("absent", range(3))
+    def test_without_a_warp_each_absent_registration_input_is_missing(self, tmp_path, absent):
+        present = tuple(n for i, n in enumerate(DWI_NAMES) if i != absent)
+        folder = make_folder(tmp_path, warp=False, dwi=present)
+
+        inspection = inspect_fitted_maps(str(folder), "Both")
+
+        assert inspection.registration_inputs[absent].status == MISSING
+        assert inspection.ok is False
+
+    def test_without_a_warp_two_dwi_series_are_ambiguous(self, tmp_path):
+        folder = make_folder(tmp_path, warp=False)
+        (folder / "other_dwi_preproc.nii.gz").write_bytes(b"")
+
+        inspection = inspect_fitted_maps(str(folder), "Both")
+
+        assert inspection.registration_inputs[0].status == AMBIGUOUS
         assert inspection.ok is False
 
     def test_two_warps_are_ambiguous(self, tmp_path):
@@ -163,10 +205,29 @@ class TestCheckFittedRun:
         with pytest.raises(FittedMapsError, match=r"other_V1\.nii\.gz"):
             check_fitted_run(self._config(folder, tmp_path / "out"), "sub-01")
 
-    def test_a_folder_without_a_warp_is_refused(self, tmp_path):
+    def test_a_folder_without_a_warp_passes_when_it_holds_the_dwi(self, tmp_path):
         folder = make_folder(tmp_path, warp=False)
 
-        with pytest.raises(FittedMapsError, match="warp"):
+        inspection = check_fitted_run(self._config(folder, tmp_path / "out"), "sub-01")
+
+        assert inspection.reuses_warp is False
+
+    def test_neither_a_warp_nor_the_dwi_names_every_missing_file(self, tmp_path):
+        folder = make_folder(tmp_path, warp=False, dwi=())
+
+        with pytest.raises(FittedMapsError) as refusal:
+            check_fitted_run(self._config(folder, tmp_path / "out"), "sub-01")
+
+        message = str(refusal.value)
+        for pattern in ("*_dwi_preproc.nii.gz", "*_bvecs_preproc", "*_bvals_preproc"):
+            assert f"missing: {pattern}" in message
+        assert "jhu2subject_warp_coef" in message
+
+    def test_two_warps_are_refused_whatever_else_the_folder_holds(self, tmp_path):
+        folder = make_folder(tmp_path)
+        (folder / "registration" / f"old_{WARP}.nii.gz").write_bytes(b"")
+
+        with pytest.raises(FittedMapsError, match="ambiguous"):
             check_fitted_run(self._config(folder, tmp_path / "out"), "sub-01")
 
     @pytest.mark.parametrize("where", ["folder", "parent", "inside"])

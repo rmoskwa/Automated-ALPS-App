@@ -132,7 +132,8 @@ class FSLRegistration:
         Parameters
         ----------
         state : PipelineState
-            Pipeline state with fa_path and preprocessed_dwi_path set
+            Pipeline state with fa_path set; the DWI series comes from
+            ``state.brain_mask_inputs()``
         log_callback : callable, optional
             Function to call with log messages
 
@@ -158,16 +159,16 @@ class FSLRegistration:
                 error_message="JHU-ICBM-FA-1mm.nii.gz template not found",
             )
 
-        # Check that preprocessed DWI exists
-        if not state.preprocessed_dwi_path or not Path(state.preprocessed_dwi_path).exists():
+        # The series the brain mask is built from: this run's preprocessing
+        # outputs, or an ROI-only run's fitted-maps folder, read in place.
+        series = state.brain_mask_inputs()
+        bvecs_preproc, bvals_preproc = series.bvecs, series.bvals
+
+        if not Path(series.dwi).exists():
             return RegistrationResult(
                 success=False,
-                error_message="Preprocessed DWI not found. Run preprocessing first.",
+                error_message=f"Preprocessed DWI not found: {series.dwi}",
             )
-
-        # Get bvecs/bvals paths (preprocessed versions)
-        bvecs_preproc = state.get_output_path("bvecs_preproc")
-        bvals_preproc = state.get_output_path("bvals_preproc")
 
         if not Path(bvecs_preproc).exists() or not Path(bvals_preproc).exists():
             return RegistrationResult(
@@ -204,7 +205,7 @@ class FSLRegistration:
         # Step 2: Create brain mask using dwi2mask
         log("Creating brain mask using dwi2mask...")
         success, msg = create_brain_mask_from_dwi(
-            dwi_path=state.preprocessed_dwi_path,
+            dwi_path=series.dwi,
             bvecs_path=bvecs_preproc,
             bvals_path=bvals_preproc,
             output_mask_path=str(brain_mask),

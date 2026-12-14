@@ -90,8 +90,9 @@ Examples:
       Skip subjects already completed under this exact protocol.
 
   %(prog)s --fitted /data/fitted/sub-01 --output /data/out
-      An ROI-only run: start from one subject's fitted maps (FA, tensor, V1
-      and a registration/ warp) and run only ROI placement and ALPS calculation.
+      An ROI-only run: start from one subject's fitted maps (FA, tensor, V1)
+      and run only ROI placement and ALPS calculation. Registration runs first
+      unless the folder already holds a registration/ warp.
 
 Exit codes:
   0  every subject completed        2  usage or configuration error
@@ -228,9 +229,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help=(
             "ROI-only run: one subject's fitted-maps folder, holding *_FA, "
             "*_tensor (MRtrix component order) and *_V1 (.nii.gz), plus *_L2, "
-            "*_L3, *_V2, *_V3 for ALPS-PAS, and a registration/ subfolder with "
-            "the *_jhu2subject_warp_coef inverse warp. Only ROI placement and "
-            "ALPS calculation run; the folder is never written to"
+            "*_L3, *_V2, *_V3 for ALPS-PAS, and either a registration/ subfolder "
+            "with the *_jhu2subject_warp_coef inverse warp, which is reused, or "
+            "*_dwi_preproc.nii.gz with *_bvecs_preproc and *_bvals_preproc, from "
+            "which registration runs. Preprocessing and DTI fitting never run; "
+            "the folder is never written to"
         ),
     )
     data.add_argument(
@@ -595,9 +598,13 @@ def validate_data_flags(args: argparse.Namespace) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def preflight(use_synb0: bool) -> list[str]:
+def preflight(use_synb0: bool, start_from: str, reuses_warp: bool) -> list[str]:
     """
     Return the external commands that are missing, in report order.
+
+    What is required follows the start point: an ROI-only run needs no
+    preprocessing or fitting tool, and ``dwi2mask`` only when it has no warp to
+    reuse.
 
     A thin re-export of the engine's :func:`~dti_alps.processing.commands.preflight`
     so the GUI asks the same question (it cannot import a CLI module). Kept as a
@@ -606,7 +613,7 @@ def preflight(use_synb0: bool) -> list[str]:
     """
     from ..processing.commands import preflight as engine_preflight
 
-    return engine_preflight(use_synb0)
+    return engine_preflight(use_synb0, start_from, reuses_warp)
 
 
 def _preflight_report(missing: list[str]) -> list[str]:
@@ -739,7 +746,8 @@ def execute(args: argparse.Namespace) -> int:
     except (MissingReversePeError, FittedMapsError) as err:
         return fail(str(err))
 
-    missing = preflight(config.use_synb0)
+    reuses_warp = inspection is not None and inspection.reuses_warp
+    missing = preflight(config.use_synb0, config.start_from, reuses_warp)
 
     if args.dry_run:
         if inspection is not None:

@@ -55,14 +55,37 @@ class WarpingToolRunner(FakeToolRunner):
         return result
 
 
+class RegisteringToolRunner(WarpingToolRunner):
+    """Also stands in for the registration tools: each writes the file it is asked for."""
+
+    def run(self, cmd, *, on_line=None, cancel_check=None):
+        result = super().run(cmd, on_line=on_line, cancel_check=cancel_check)
+        tool = Path(cmd[0]).name
+        if tool == "dwi2mask":
+            _save(cmd[2], np.ones(GRID))
+        elif tool == "fslmaths":
+            _save(cmd[4], np.full(GRID, 0.5))
+        elif tool == "flirt":
+            Path(cmd[cmd.index("-omat") + 1]).write_text("1 0 0 0\n0 1 0 0\n0 0 1 0\n0 0 0 1\n")
+        elif tool in ("fnirt", "invwarp"):
+            flag = "--cout=" if tool == "fnirt" else "--out="
+            _save(next(a.split("=", 1)[1] for a in cmd if a.startswith(flag)), np.zeros(GRID))
+        return result
+
+
 def _save(path, data):
     nib.save(nib.Nifti1Image(data.astype(np.float32), AFFINE), str(path))
 
 
-def make_fitted_folder(root, prefix="scan7") -> Path:
-    """One subject's fitted maps under a prefix that is not the subject id."""
+def make_fitted_folder(root, prefix="scan7", warp=True) -> Path:
+    """
+    One subject's fitted maps under a prefix that is not the subject id.
+
+    With ``warp`` the folder brings a registration; without, the preprocessed
+    DWI and gradients a registration is computed from.
+    """
     folder = root / "fitted" / SUBJECT
-    (folder / "registration").mkdir(parents=True)
+    folder.mkdir(parents=True)
     rng = np.random.default_rng(0)
 
     _save(folder / f"{prefix}_FA.nii.gz", np.full(GRID, 0.5))
@@ -74,8 +97,14 @@ def make_fitted_folder(root, prefix="scan7") -> Path:
     for name in ("L2", "L3"):
         _save(folder / f"{prefix}_{name}.nii.gz", rng.uniform(0.3e-3, 0.6e-3, GRID))
 
-    _save(folder / "registration" / f"{prefix}_jhu2subject_warp_coef.nii.gz", np.zeros(GRID))
-    _save(folder / "registration" / f"{prefix}_brain_mask.nii.gz", np.ones(GRID))
+    if warp:
+        (folder / "registration").mkdir()
+        _save(folder / "registration" / f"{prefix}_jhu2subject_warp_coef.nii.gz", np.zeros(GRID))
+        _save(folder / "registration" / f"{prefix}_brain_mask.nii.gz", np.ones(GRID))
+    else:
+        _save(folder / f"{prefix}_dwi_preproc.nii.gz", np.ones((*GRID, 3)))
+        (folder / f"{prefix}_bvecs_preproc").write_text("0 1 0\n0 0 1\n0 0 0\n")
+        (folder / f"{prefix}_bvals_preproc").write_text("0 1000 1000\n")
     return folder
 
 
@@ -94,6 +123,15 @@ def fsl_present(monkeypatch, tmp_path):
     monkeypatch.setattr(FSLRegistration, "_get_fsl_bin_dir", lambda self: tmp_path / "fslbin")
 
 
+@pytest.fixture
+def registration_ready(monkeypatch, tmp_path, fsl_present):
+    """Get registration past its tool and template gates without FSL or MRtrix3."""
+    monkeypatch.setattr(FSLRegistration, "check_available", lambda self: (True, []))
+    monkeypatch.setattr(
+        FSLRegistration, "get_template_path", lambda self: tmp_path / "JHU-ICBM-FA-1mm.nii.gz"
+    )
+
+
 def run_roi_only(folder, output, **config_overrides):
     """Run a batch of one from ``folder``; returns (success, state, runner, messages)."""
     config = BatchConfig(
@@ -102,7 +140,7 @@ def run_roi_only(folder, output, **config_overrides):
     state = BatchState(
         config=config, subjects=[SubjectFiles(folder_path=str(folder), subject_id=SUBJECT)]
     )
-    fake = WarpingToolRunner()
+    fake = RegisteringToolRunner()
     messages = []
     success = BatchRunner(state, progress_callback=messages.append, runner=fake).run_batch()
     return success, state, fake, messages
@@ -276,7 +314,120 @@ class TestRoiOnlyRunReusingAWarp:
         assert "brain mask" in logs(messages)
 
 
+@pytest.mark.usefixtures("registration_ready")
+class TestRoiOnlyRunWithoutAWarp:
+    def test_registers_then_completes_with_alps_values(self, tmp_path):
+        folder = make_fitted_folder(tmp_path, warp=False)
+        output = tmp_path / "out"
+
+        success, _, fake, messages = run_roi_only(folder, output)
+
+        assert success, logs(messages)
+        issued = [Path(cmd[0]).name for cmd in fake.calls]
+        assert issued == ["dwi2mask", "fslmaths", "flirt", "fnirt", "invwarp", *["applywarp"] * 4]
+        row = read_alps_csv(output / "alps_results.csv").rows[SUBJECT]
+        assert row.status == "completed"
+        assert row.lab_combined is not None and row.pas_combined is not None
+        assert read_completion_marker(output / SUBJECT).status == "completed"
+
+    def test_the_dwi_and_gradients_are_read_in_place(self, tmp_path):
+        folder = make_fitted_folder(tmp_path, warp=False)
+        output = tmp_path / "out"
+
+        _, _, fake, _ = run_roi_only(folder, output)
+
+        (mask_cmd,) = [cmd for cmd in fake.calls if cmd[0] == "dwi2mask"]
+        assert mask_cmd[1] == str(folder / "scan7_dwi_preproc.nii.gz")
+        gradients = mask_cmd[mask_cmd.index("-fslgrad") + 1 :][:2]
+        assert gradients == [
+            str(folder / "scan7_bvecs_preproc"),
+            str(folder / "scan7_bvals_preproc"),
+        ]
+        assert Path(mask_cmd[2]).parent == output / SUBJECT / "registration"
+        for pattern in ("*dwi_preproc*", "*bvecs_preproc*", "*bvals_preproc*"):
+            assert not list(output.rglob(pattern))
+
+    def test_the_fitted_maps_folder_is_untouched(self, tmp_path):
+        folder = make_fitted_folder(tmp_path, warp=False)
+        before = snapshot(folder)
+
+        success, _, _, messages = run_roi_only(folder, tmp_path / "out")
+
+        assert success, logs(messages)
+        assert snapshot(folder) == before
+
+    def test_retention_flags_never_reach_the_source_dwi(self, tmp_path):
+        from dti_alps.processing.state import OutputConfig
+
+        folder = make_fitted_folder(tmp_path, warp=False)
+        before = snapshot(folder)
+
+        success, _, _, messages = run_roi_only(
+            folder,
+            tmp_path / "out",
+            output_config=OutputConfig(preprocessed_dwi=False, preprocessed_bvecs=False),
+        )
+
+        assert success, logs(messages)
+        assert snapshot(folder) == before
+
+    def test_registration_is_announced_as_a_stage(self, tmp_path):
+        folder = make_fitted_folder(tmp_path, warp=False)
+
+        _, _, _, messages = run_roi_only(folder, tmp_path / "out")
+
+        stages = {m.stage for m in messages if isinstance(m, Stage)}
+        assert stages == {"registration", "roi", "results"}
+        assert "no registration warp" in logs(messages)
+
+    def test_a_failed_registration_fails_the_subject(self, tmp_path):
+        folder = make_fitted_folder(tmp_path, warp=False)
+        output = tmp_path / "out"
+        config = BatchConfig(start_from="fitted", fitted_dir=str(folder), output_dir=str(output))
+        state = BatchState(
+            config=config, subjects=[SubjectFiles(folder_path=str(folder), subject_id=SUBJECT)]
+        )
+        fake = RegisteringToolRunner().on(lambda c: Path(c[0]).name == "fnirt", returncode=1)
+
+        success = BatchRunner(state, runner=fake).run_batch()
+
+        assert success is False
+        assert state.results[0].status == "failed"
+        assert "applywarp" not in [Path(cmd[0]).name for cmd in fake.calls]
+
+    def test_a_warp_left_by_an_earlier_run_does_not_survive_a_failed_registration(self, tmp_path):
+        with_warp = make_fitted_folder(tmp_path / "a")
+        without = make_fitted_folder(tmp_path / "b", warp=False)
+        output = tmp_path / "out"
+        run_roi_only(with_warp, output)
+        earlier_warp = output / SUBJECT / "registration" / f"{SUBJECT}_jhu2subject_warp_coef.nii.gz"
+        assert earlier_warp.is_file()
+        config = BatchConfig(start_from="fitted", fitted_dir=str(without), output_dir=str(output))
+        state = BatchState(
+            config=config, subjects=[SubjectFiles(folder_path=str(without), subject_id=SUBJECT)]
+        )
+        fake = RegisteringToolRunner().on(lambda c: Path(c[0]).name == "fnirt", returncode=1)
+
+        success = BatchRunner(state, runner=fake).run_batch()
+
+        assert success is False
+        assert not earlier_warp.exists()
+
+
 class TestRefusedBeforeAnythingIsWritten:
+    def test_neither_a_warp_nor_the_dwi(self, tmp_path):
+        folder = make_fitted_folder(tmp_path, warp=False)
+        for path in folder.glob("scan7_*_preproc*"):
+            path.unlink()
+        output = tmp_path / "out"
+
+        with pytest.raises(FittedMapsError) as refusal:
+            run_roi_only(folder, output)
+
+        for pattern in ("*_dwi_preproc.nii.gz", "*_bvecs_preproc", "*_bvals_preproc"):
+            assert pattern in str(refusal.value)
+        assert not output.exists()
+
     def test_an_incomplete_folder(self, tmp_path):
         folder = make_fitted_folder(tmp_path)
         (folder / "scan7_tensor.nii.gz").unlink()
