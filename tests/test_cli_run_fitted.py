@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from dti_alps.cli import run as run_verb
-from dti_alps.cli.main import EXIT_OK, EXIT_PREFLIGHT, EXIT_USAGE, build_parser
+from dti_alps.cli.main import EXIT_OK, EXIT_PREFLIGHT, EXIT_USAGE, build_parser, main
 from dti_alps.processing import pipeline
 from dti_alps.processing.config_io import write_protocol
 from dti_alps.processing.registration.fsl import FSLRegistration
@@ -31,6 +31,12 @@ FSL_TOOLS = {"flirt", "fnirt", "invwarp", "applywarp", "fslmaths"}
 
 def _parse(*argv):
     return build_parser().parse_args(["run", *argv])
+
+
+def _stages_line(out):
+    """The one dry-run line that lists the stages, whitespace-normalised."""
+    (line,) = [line for line in out.splitlines() if line.strip().startswith("stages:")]
+    return " ".join(line.split())
 
 
 @pytest.fixture
@@ -83,6 +89,54 @@ class TestFlagCoherence:
         assert "mutually exclusive" in capsys.readouterr().err
 
 
+class TestFlagsWithNoEffect:
+    """A flag for a stage an ROI-only run never reaches is refused, not ignored."""
+
+    @pytest.mark.parametrize(
+        "flag, value",
+        [
+            ("--pe-dir", ["AP"]),
+            ("--readout", ["0.05"]),
+            ("--readout", ["0"]),
+            ("--rpe-scheme", ["pair"]),
+            ("--rpe", ["/d/rpe.nii.gz"]),
+            ("--synb0-dir", ["/d/synb0"]),
+            ("--no-denoise", []),
+            ("--no-degibbs", []),
+            ("--staging", []),
+        ],
+    )
+    def test_the_flag_is_a_usage_error_that_names_it(
+        self, tmp_path, toolchain, capsys, flag, value
+    ):
+        folder = make_fitted_folder(tmp_path)
+        output = tmp_path / "out"
+
+        code = run_verb.execute(
+            _parse("--fitted", str(folder), "--output", str(output), flag, *value)
+        )
+
+        err = capsys.readouterr().err
+        assert code == EXIT_USAGE
+        # Named as the offender, not merely present because "--fitted" is.
+        assert flag in err.replace("--fitted", "")
+        assert not output.exists()
+
+    def test_several_are_all_named(self, capsys):
+        code = run_verb.execute(
+            _parse("--fitted", "/f", "--output", "/o", "--no-denoise", "--staging")
+        )
+
+        err = capsys.readouterr().err
+        assert code == EXIT_USAGE
+        assert "--no-denoise" in err and "--staging" in err
+
+    def test_the_same_flags_are_accepted_without_fitted(self):
+        args = _parse("--subjects", "/d", "--output", "/o", "--no-denoise", "--pe-dir", "AP")
+
+        assert run_verb.validate_data_flags(args) is None
+
+
 class TestConfig:
     def test_fitted_sets_the_start_point_and_the_folder(self, tmp_path):
         config = run_verb.build_config(_parse("--fitted", str(tmp_path), "--output", "/o"))
@@ -105,6 +159,55 @@ class TestConfig:
 
         assert code == EXIT_USAGE
         assert "--fitted" in capsys.readouterr().err
+
+    def test_the_roi_and_alps_flags_reach_the_batch_configuration(self, tmp_path):
+        config = run_verb.build_config(
+            _parse(
+                "--fitted", str(tmp_path), "--output", "/o",
+                "--sphere", "2,3",
+                "--square", "4",
+                "--roi-method", "Standard",
+                "--method", "ALPS-PAS",
+                "--fa-threshold", "0.3",
+            )
+        )  # fmt: skip
+
+        assert config.start_from == "fitted"
+        assert config.roi_shapes == [
+            {"type": "sphere", "radius": 2},
+            {"type": "sphere", "radius": 3},
+            {"type": "square", "length": 4},
+        ]
+        assert config.adaptive_roi_placement == "Standard"
+        assert config.alps_method == "ALPS-PAS"
+        assert config.fa_threshold == 0.3
+
+    def test_a_protocol_file_configures_an_roi_only_run(self, tmp_path):
+        protocol = tmp_path / "protocol.json"
+        write_protocol(protocol, BatchConfig(alps_method="ALPS-LAB", fa_threshold=0.35))
+
+        config = run_verb.build_config(
+            _parse("--fitted", str(tmp_path), "--output", "/o", "--config", str(protocol))
+        )
+
+        assert (config.start_from, config.fitted_dir) == ("fitted", str(tmp_path))
+        assert (config.alps_method, config.fa_threshold) == ("ALPS-LAB", 0.35)
+
+    def test_an_roi_only_protocol_runs_with_the_fitted_flag(self, tmp_path, toolchain):
+        folder = make_fitted_folder(tmp_path)
+        output = tmp_path / "out"
+        protocol = tmp_path / "protocol.json"
+        write_protocol(protocol, BatchConfig(start_from="fitted", alps_method="ALPS-LAB"))
+
+        code = run_verb.execute(
+            _parse("--fitted", str(folder), "--output", str(output), "--config", str(protocol))
+        )
+
+        assert code == EXIT_OK
+        marker = json.loads((output / SUBJECT / "alps_result.json").read_text())
+        assert marker["status"] == "completed"
+        # ALPS-LAB needs no eigenvalue maps, so the protocol's method governed the import.
+        assert not list((output / SUBJECT).rglob("*_L2.nii.gz"))
 
     def test_subject_id_follows_the_id_depth_rule(self, tmp_path):
         folder = make_fitted_folder(tmp_path)
@@ -211,6 +314,23 @@ class TestRun:
         assert code == EXIT_OK
         assert "Nothing to do" in capsys.readouterr().out
 
+    def test_resume_reprocesses_when_the_protocol_changed(self, tmp_path, toolchain, capsys):
+        folder = make_fitted_folder(tmp_path)
+        output = tmp_path / "out"
+        argv = ("--fitted", str(folder), "--output", str(output))
+        run_verb.execute(_parse(*argv))
+        marker = output / SUBJECT / "alps_result.json"
+        first_hash = json.loads(marker.read_text())["protocol_hash"]
+        capsys.readouterr()
+
+        code = run_verb.execute(_parse(*argv, "--resume", "--fa-threshold", "0.3"))
+
+        assert code == EXIT_OK
+        assert "Nothing to do" not in capsys.readouterr().out
+        rewritten = json.loads(marker.read_text())
+        assert rewritten["status"] == "completed"
+        assert rewritten["protocol_hash"] != first_hash
+
     def test_dry_run_reports_the_folder_and_writes_nothing(self, tmp_path, toolchain, capsys):
         folder = make_fitted_folder(tmp_path)
         output = tmp_path / "out"
@@ -224,6 +344,15 @@ class TestRun:
         assert str(folder) in out
         assert "reusing existing warp" in out
         assert not output.exists()
+
+    def test_dry_run_lists_the_stages_when_a_warp_is_reused(self, tmp_path, toolchain, capsys):
+        folder = make_fitted_folder(tmp_path)
+
+        run_verb.execute(
+            _parse("--fitted", str(folder), "--output", str(tmp_path / "out"), "--dry-run")
+        )
+
+        assert _stages_line(capsys.readouterr().out) == "stages: ROI placement, ALPS calculation"
 
 
 class TestWithoutAWarp:
@@ -257,6 +386,18 @@ class TestWithoutAWarp:
         assert "registration: will run" in out
         assert "scan7_dwi_preproc.nii.gz" in out
         assert not output.exists()
+
+    def test_dry_run_lists_registration_among_the_stages(self, tmp_path, toolchain, capsys):
+        folder = make_fitted_folder(tmp_path, warp=False)
+
+        run_verb.execute(
+            _parse("--fitted", str(folder), "--output", str(tmp_path / "out"), "--dry-run")
+        )
+
+        assert (
+            _stages_line(capsys.readouterr().out)
+            == "stages: registration, ROI placement, ALPS calculation"
+        )
 
     def test_neither_a_warp_nor_the_dwi_is_an_error_and_writes_nothing(
         self, tmp_path, toolchain, capsys
@@ -318,3 +459,16 @@ class TestPreflight:
         code = run_verb.execute(_parse("--fitted", str(folder), "--output", str(tmp_path / "out")))
 
         assert code == EXIT_OK
+
+
+class TestHelp:
+    def test_run_help_documents_the_roi_only_run(self, capsys):
+        with pytest.raises(SystemExit) as exit_info:
+            main(["run", "--help"])
+
+        text = " ".join(capsys.readouterr().out.split())
+        assert exit_info.value.code == 0
+        assert "--fitted DIR" in text
+        for naming in ("*_FA", "*_tensor", "*_V1", ".nii.gz", "*_jhu2subject_warp_coef"):
+            assert naming in text
+        assert "MRtrix component order (D11, D22, D33, D12, D13, D23)" in text

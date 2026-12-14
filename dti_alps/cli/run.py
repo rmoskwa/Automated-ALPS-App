@@ -72,6 +72,21 @@ def option_stages() -> dict[str, str]:
 NTHREADS_STAGES = ("dwidenoise", "mrdegibbs", "dwifslpreproc", "dwi2tensor", "tensor2metric")
 NTHREADS_FLAG = "-nthreads"
 
+# Flags for staging and for the stages an ROI-only run never reaches, each with
+# its argparse dest. Refused alongside --fitted rather than ignored: a flag that
+# is accepted and does nothing reads as a flag that was applied. Every one of
+# them is `None` or `False` when absent, which is what the check tests.
+FLAGS_INERT_WITH_FITTED = (
+    ("--pe-dir", "pe_dir"),
+    ("--readout", "readout"),
+    ("--rpe-scheme", "rpe_scheme"),
+    ("--rpe", "rpe"),
+    ("--synb0-dir", "synb0_dir"),
+    ("--no-denoise", "no_denoise"),
+    ("--no-degibbs", "no_degibbs"),
+    ("--staging", "staging"),
+)
+
 EPILOG = """
 Examples:
   %(prog)s --subjects /data/cohort --output /data/out
@@ -93,6 +108,9 @@ Examples:
       An ROI-only run: start from one subject's fitted maps (FA, tensor, V1)
       and run only ROI placement and ALPS calculation. Registration runs first
       unless the folder already holds a registration/ warp.
+
+  %(prog)s --fitted /data/fitted/sub-01 --output /data/out --dry-run
+      Check the folder and list the stages the ROI-only run would execute.
 
 Exit codes:
   0  every subject completed        2  usage or configuration error
@@ -228,12 +246,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         help=(
             "ROI-only run: one subject's fitted-maps folder, holding *_FA, "
-            "*_tensor (MRtrix component order) and *_V1 (.nii.gz), plus *_L2, "
-            "*_L3, *_V2, *_V3 for ALPS-PAS, and either a registration/ subfolder "
-            "with the *_jhu2subject_warp_coef inverse warp, which is reused, or "
+            "*_tensor and *_V1 (.nii.gz), plus *_L2, *_L3, *_V2, *_V3 for "
+            "ALPS-PAS, and either a registration/ subfolder with the "
+            "*_jhu2subject_warp_coef inverse warp, which is reused, or "
             "*_dwi_preproc.nii.gz with *_bvecs_preproc and *_bvals_preproc, from "
-            "which registration runs. Preprocessing and DTI fitting never run; "
-            "the folder is never written to"
+            "which registration runs. The tensor must be in MRtrix component "
+            "order (D11, D22, D33, D12, D13, D23); FSL's order is refused. "
+            "Preprocessing and DTI fitting never run, so "
+            f"{', '.join(flag for flag, _ in FLAGS_INERT_WITH_FITTED)} are "
+            "usage errors alongside it; the folder is never written to"
         ),
     )
     data.add_argument(
@@ -583,6 +604,15 @@ def validate_data_flags(args: argparse.Namespace) -> str | None:
     if args.subjects and any(single):
         return "--subjects and --dwi/--bvec/--bval are mutually exclusive"
     if args.fitted:
+        given = ((flag, getattr(args, dest)) for flag, dest in FLAGS_INERT_WITH_FITTED)
+        # Not truthiness: `--readout 0` is a flag that was passed.
+        inert = [flag for flag, value in given if value is not None and value is not False]
+        if inert:
+            return (
+                f"{', '.join(inert)} cannot be combined with --fitted: an ROI-only run "
+                "never stages data, preprocesses or fits, so "
+                f"{'it' if len(inert) == 1 else 'they'} would have no effect"
+            )
         return None if args.id_depth >= 1 else f"--id-depth must be at least 1, got {args.id_depth}"
     if not args.subjects and not any(single):
         return "one of --subjects, --dwi/--bvec/--bval or --fitted is required"

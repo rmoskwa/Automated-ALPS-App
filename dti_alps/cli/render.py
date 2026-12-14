@@ -133,7 +133,8 @@ def format_subject_table(subjects, output_dir: str, id_depth: int) -> list[str]:
 def format_fitted_table(subject_id: str, inspection, output_dir: str) -> list[str]:
     """
     The ``--dry-run`` table of an ROI-only run: the maps found, whether the run
-    registers or reuses a warp, and where the results land.
+    registers or reuses a warp, the stages it would execute, and where the
+    results land.
 
     Called only for a folder that passed ``check_fitted_run``, so every file
     listed was found.
@@ -150,6 +151,12 @@ def format_fitted_table(subject_id: str, inspection, output_dir: str) -> list[st
         lines.append("    registration: will run (no warp in the folder), reading in place")
         for item in inspection.registration_inputs:
             lines.append(f"      {os.path.basename(item.path)}")
+    # Named as CONTEXT.md names them. The four early stages never appear: an
+    # ROI-only run has none of them, whatever the protocol says.
+    stages = ["ROI placement", "ALPS calculation"]
+    if not inspection.reuses_warp:
+        stages.insert(0, "registration")
+    lines.append(f"    stages:       {', '.join(stages)}")
     lines.append(f"    output:       {os.path.join(output_dir, subject_id)}")
     lines.append("")
     return lines
