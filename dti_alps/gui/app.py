@@ -81,7 +81,6 @@ from .form_model import (
     DEFAULT_ROI_SHAPES,
     NAV_DATA_INPUT,
     NAV_NONE,
-    NAV_OUTPUT_SETUP,
     NAV_ROI,
     NAV_SYNB0,
     ROI_EDITOR_START_SIZES,
@@ -458,7 +457,7 @@ class DTIALPSApplication(QMainWindow):
 
     def _navigate_to(self, target: str):
         """Route a blocker row's semantic target to the matching nav page."""
-        if target in (NAV_DATA_INPUT, NAV_SYNB0, NAV_ROI, NAV_OUTPUT_SETUP):
+        if target in (NAV_DATA_INPUT, NAV_SYNB0, NAV_ROI):
             self._show_page(target)
 
     def _clear_readiness_strip(self):

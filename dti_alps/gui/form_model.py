@@ -119,7 +119,6 @@ class Readiness:
 NAV_DATA_INPUT = "data"
 NAV_SYNB0 = "synb0"
 NAV_ROI = "roi"
-NAV_OUTPUT_SETUP = "output_setup"
 # The one blocker no page can fix: a missing external tool is an install
 # problem, not a form field. The adapter renders this row as plain text rather
 # than a link, so it never offers a click that would go nowhere.
@@ -367,7 +366,7 @@ def compute_blockers(
     The outstanding requirements to run, as ordered, clickable to-do rows.
 
     One :class:`Blocker` per unmet condition, in nav-flow order (Data Input
-    items, then synB0, then ROI Placement, then Output Setup, then the environment); an empty list
+    items, then synB0, then ROI Placement, then the environment); an empty list
     means :attr:`Readiness.can_run` is ``True``. This is the strip's *only*
     wording home — the Qt adapter renders the rows and routes clicks by
     ``target`` but supplies no text.
@@ -404,14 +403,14 @@ def compute_blockers(
             Blocker(f"{no_rpe} {phrase} no reverse PE image (RPE scheme 'pair')", NAV_DATA_INPUT)
         )
 
+    if not form_state.output_dir:
+        blockers.append(Blocker("Output folder not set", NAV_DATA_INPUT))
+
     if form_state.use_synb0 and not form_state.synb0_output_dir_raw:
         blockers.append(Blocker("synB0 output folder not set", NAV_SYNB0))
 
     if not form_state.roi_shapes:
         blockers.append(Blocker("Add at least one ROI shape", NAV_ROI))
-
-    if not form_state.output_dir:
-        blockers.append(Blocker("Output folder not set", NAV_OUTPUT_SETUP))
 
     if missing_tools:
         names = ", ".join(missing_tools)

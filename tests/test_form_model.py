@@ -11,7 +11,6 @@ mirroring ``test_result_model.py`` for the output side.
 from dti_alps.gui.form_model import (
     NAV_DATA_INPUT,
     NAV_NONE,
-    NAV_OUTPUT_SETUP,
     NAV_ROI,
     NAV_SYNB0,
     Blocker,
@@ -379,19 +378,19 @@ class TestComputeBlockers:
     def test_missing_output_dir_row(self):
         form = FormState(output_dir="", readout_auto=True)
         blockers = compute_blockers(form, [_valid_subject()])
-        assert blockers == [Blocker("Output folder not set", NAV_OUTPUT_SETUP)]
+        assert blockers == [Blocker("Output folder not set", NAV_DATA_INPUT)]
 
     def test_empty_roi_shapes_list_names_the_fix(self):
         form = FormState(output_dir="/out", readout_auto=True, roi_shapes=())
         blockers = compute_blockers(form, [_valid_subject()])
         assert blockers == [Blocker("Add at least one ROI shape", NAV_ROI)]
 
-    def test_roi_shapes_blocker_sits_between_synb0_and_output_setup(self):
+    def test_roi_shapes_blocker_sits_after_output_folder_and_synb0(self):
         form = FormState(use_synb0=True, roi_shapes=())
         assert compute_blockers(form, [_valid_subject()]) == [
+            Blocker("Output folder not set", NAV_DATA_INPUT),
             Blocker("synB0 output folder not set", NAV_SYNB0),
             Blocker("Add at least one ROI shape", NAV_ROI),
-            Blocker("Output folder not set", NAV_OUTPUT_SETUP),
         ]
 
     def test_empty_roi_shapes_blockers_agree_with_readiness(self):
@@ -409,7 +408,7 @@ class TestComputeBlockers:
         assert compute_blockers(form, [_valid_subject()]) == []
 
     def test_rows_ordered_by_nav_flow(self):
-        """Data Input rows, then synB0, then Output Setup."""
+        """Data Input rows (output folder included), then synB0."""
         form = FormState(
             output_dir="",
             readout_auto=False,
@@ -421,8 +420,8 @@ class TestComputeBlockers:
         assert blockers == [
             Blocker("No subjects added", NAV_DATA_INPUT),
             Blocker("Readout time is invalid", NAV_DATA_INPUT),
+            Blocker("Output folder not set", NAV_DATA_INPUT),
             Blocker("synB0 output folder not set", NAV_SYNB0),
-            Blocker("Output folder not set", NAV_OUTPUT_SETUP),
         ]
 
     def test_missing_tools_row_is_last_and_unclickable(self):
@@ -430,7 +429,7 @@ class TestComputeBlockers:
         form = FormState(output_dir="", readout_auto=True)
         blockers = compute_blockers(form, [_valid_subject()], ["fnirt"])
         assert blockers == [
-            Blocker("Output folder not set", NAV_OUTPUT_SETUP),
+            Blocker("Output folder not set", NAV_DATA_INPUT),
             Blocker("Not on PATH: fnirt — install MRtrix3/FSL", NAV_NONE),
         ]
 
