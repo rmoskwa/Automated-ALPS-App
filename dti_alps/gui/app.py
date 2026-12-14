@@ -312,8 +312,8 @@ class DTIALPSApplication(QMainWindow):
             search_x=search["search_x"],
             search_y=search["search_y"],
             search_z=search["search_z"],
-            max_y_drift=search["max_y_drift"],
-            max_z_drift=search["max_z_drift"],
+            max_pair_y_offset=search["max_pair_y_offset"],
+            max_pair_z_offset=search["max_pair_z_offset"],
             output_dir=self._txt("output_dir_edit", ""),
             staging_enabled=self._checked("staging_enabled_check", False),
             staging_dir_raw=self._txt("staging_dir_edit", ""),
@@ -1567,8 +1567,8 @@ class DTIALPSApplication(QMainWindow):
             ("search_x", "Search X (±voxels):", defaults.search_x),
             ("search_y", "Search Y (±voxels):", defaults.search_y),
             ("search_z", "Search Z (±voxels):", defaults.search_z),
-            ("max_y_drift", "Assoc Y Drift (±):", defaults.max_y_drift),
-            ("max_z_drift", "Assoc Z Drift (±):", defaults.max_z_drift),
+            ("max_pair_y_offset", "Pair Y Offset (±):", defaults.max_pair_y_offset),
+            ("max_pair_z_offset", "Pair Z Offset (±):", defaults.max_pair_z_offset),
         ]
         for row, (field_name, label, default) in enumerate(search_fields):
             search_grid.addWidget(QLabel(label), row, 0, Qt.AlignLeft)

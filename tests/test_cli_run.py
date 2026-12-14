@@ -292,7 +292,7 @@ class TestRoiFlags:
 
         assert config.adaptive_search.search_x == 4
         assert config.adaptive_search.search_y == default.search_y
-        assert config.adaptive_search.max_z_drift == default.max_z_drift
+        assert config.adaptive_search.max_pair_z_offset == default.max_pair_z_offset
 
     def test_search_override_on_top_of_a_protocol(self, tmp_path):
         path = tmp_path / "protocol.json"
@@ -322,8 +322,8 @@ class TestRoiFlags:
             "--search-x",
             "--search-y",
             "--search-z",
-            "--max-y-drift",
-            "--max-z-drift",
+            "--max-pair-y-offset",
+            "--max-pair-z-offset",
             "--method",
             "--fa-threshold",
         }

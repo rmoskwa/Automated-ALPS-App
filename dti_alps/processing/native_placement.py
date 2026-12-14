@@ -145,8 +145,8 @@ def place_rois_in_native(
             f"(±{search.search_x} X, ±{search.search_y} Y, ±{search.search_z} Z voxels)"
         )
         log(
-            f"  Association ROIs constrained to ±{search.max_y_drift} Y, "
-            f"±{search.max_z_drift} Z voxels from projection ROI"
+            f"  Pair offset (projection vs association) limited to ±{search.max_pair_y_offset} Y, "
+            f"±{search.max_pair_z_offset} Z voxels"
         )
         if v1_path and os.path.exists(v1_path):
             v1_data = nib.load(v1_path).get_fdata()
@@ -205,7 +205,7 @@ def place_rois_in_native(
 
     # Second pass: Jointly adapt projection and association ROI pairs
     # This optimizes both ROIs together to find the best combined placement
-    # while respecting the Y/Z drift constraint between paired ROIs
+    # while respecting the Y/Z pair-offset constraint between paired ROIs
     for side in ["left", "right"]:
         proj_name = f"{side}_proj"
         assoc_name = f"{side}_assoc"
@@ -242,8 +242,8 @@ def place_rois_in_native(
                 search_x=search.search_x,
                 search_y=search.search_y,
                 search_z=search.search_z,
-                max_y_drift=search.max_y_drift,
-                max_z_drift=search.max_z_drift,
+                max_pair_y_offset=search.max_pair_y_offset,
+                max_pair_z_offset=search.max_pair_z_offset,
                 shape_type=shape_type,
                 l2_data=l2_data,
                 l3_data=l3_data,
@@ -272,15 +272,17 @@ def place_rois_in_native(
                 adaptive_assoc[1] - assoc_centroid[1],
                 adaptive_assoc[2] - assoc_centroid[2],
             )
-            y_drift = abs(adaptive_assoc[1] - adaptive_proj[1])
-            z_drift = abs(adaptive_assoc[2] - adaptive_proj[2])
+            pair_y_offset = abs(adaptive_assoc[1] - adaptive_proj[1])
+            pair_z_offset = abs(adaptive_assoc[2] - adaptive_proj[2])
             if assoc_offset != (0, 0, 0):
                 log(f"    {assoc_name} adapted: {adaptive_assoc} (offset: {assoc_offset})")
                 log(
                     f"    Purity: {orig_assoc_purity * 100:.0f}% -> "
                     f"{adaptive_assoc_purity * 100:.0f}%"
                 )
-                log(f"    Drift from {proj_name}: Y={y_drift}, Z={z_drift} voxels")
+                log(
+                    f"    Pair offset from {proj_name}: Y={pair_y_offset}, Z={pair_z_offset} voxels"
+                )
             else:
                 log(
                     f"    {assoc_name} no adjustment needed "

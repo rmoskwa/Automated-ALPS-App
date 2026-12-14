@@ -174,8 +174,8 @@ class FormState:
     search_x: int = AdaptiveSearchConfig().search_x
     search_y: int = AdaptiveSearchConfig().search_y
     search_z: int = AdaptiveSearchConfig().search_z
-    max_y_drift: int = AdaptiveSearchConfig().max_y_drift
-    max_z_drift: int = AdaptiveSearchConfig().max_z_drift
+    max_pair_y_offset: int = AdaptiveSearchConfig().max_pair_y_offset
+    max_pair_z_offset: int = AdaptiveSearchConfig().max_pair_z_offset
     output_dir: str = ""
     staging_enabled: bool = False
     staging_dir_raw: str = ""
@@ -283,8 +283,8 @@ def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> Ba
             search_x=form_state.search_x,
             search_y=form_state.search_y,
             search_z=form_state.search_z,
-            max_y_drift=form_state.max_y_drift,
-            max_z_drift=form_state.max_z_drift,
+            max_pair_y_offset=form_state.max_pair_y_offset,
+            max_pair_z_offset=form_state.max_pair_z_offset,
         ),
         output_dir=form_state.output_dir,
         output_config=collect_output_config(form_state.output_flags),

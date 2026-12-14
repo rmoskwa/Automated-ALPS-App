@@ -157,7 +157,7 @@ def test_custom_envelope_reaches_pair_placement(tmp_path, monkeypatch):
     monkeypatch.setattr(native_placement, "adaptive_roi_pair_placement", spy)
 
     envelope = AdaptiveSearchConfig(
-        search_x=4, search_y=2, search_z=3, max_y_drift=2, max_z_drift=4
+        search_x=4, search_y=2, search_z=3, max_pair_y_offset=2, max_pair_z_offset=4
     )
     place_rois_in_native(
         runner=FakeToolRunner(), applywarp_cmd=APPLYWARP, adaptive=True, search=envelope, **kwargs
@@ -169,8 +169,8 @@ def test_custom_envelope_reaches_pair_placement(tmp_path, monkeypatch):
         assert kw["search_x"] == 4
         assert kw["search_y"] == 2
         assert kw["search_z"] == 3
-        assert kw["max_y_drift"] == 2
-        assert kw["max_z_drift"] == 4
+        assert kw["max_pair_y_offset"] == 2
+        assert kw["max_pair_z_offset"] == 4
 
 
 def test_search_defaults_to_historical_envelope_when_omitted(tmp_path, monkeypatch):
@@ -194,8 +194,8 @@ def test_search_defaults_to_historical_envelope_when_omitted(tmp_path, monkeypat
     assert kw["search_x"] == default.search_x
     assert kw["search_y"] == default.search_y
     assert kw["search_z"] == default.search_z
-    assert kw["max_y_drift"] == default.max_y_drift
-    assert kw["max_z_drift"] == default.max_z_drift
+    assert kw["max_pair_y_offset"] == default.max_pair_y_offset
+    assert kw["max_pair_z_offset"] == default.max_pair_z_offset
 
 
 # --- Seam path: applywarp argv + failure mapping ----------------------------

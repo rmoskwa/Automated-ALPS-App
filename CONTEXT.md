@@ -278,7 +278,7 @@ masks/tuples out.
   (over λ3>0 voxels) exceeds **1.8** (Georgiopoulos et al. 2024).
 - **Joint pair-refinement** — `adaptive_roi_pair_placement` searches a window around
   both template centroids and returns the (proj, assoc) pair maximizing the **geometric
-  mean** of their scores, subject to the **Y/Z-drift pairing constraint** that keeps
+  mean** of their scores, subject to the **Y/Z pair-offset constraint** that keeps
   both ROIs on the same X-direction pathway. A degenerate neighbourhood keeps the
   original centroids and returns score `−1`.
 - **ROI placement method** — the closed tri-state vocabulary (`ROI_METHOD_OPTIONS` in
@@ -291,7 +291,7 @@ masks/tuples out.
 - **Adaptive search envelope** (`AdaptiveSearchConfig`, in `constants.py`) — the
   five-integer tuning of joint pair-refinement, each settable 1–4: the **search
   window** `search_x / search_y / search_z` (how far each ROI may move from its
-  template centroid) and the **drift constraint** `max_y_drift / max_z_drift` (how far
+  template centroid) and the **pair-offset constraint** `max_pair_y_offset / max_pair_z_offset` (how far
   the association ROI may diverge from the projection ROI). Ignored by Standard.
 
 ## Native ROI placement (the IO shell)

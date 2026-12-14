@@ -6,7 +6,7 @@ These exercise the placement *science* at the pure-function seam in
 and the joint pair-adaptation all take pre-built NumPy arrays and return
 masks/tuples, so no FSL, MRtrix3, or sample ``.nii.gz`` files are needed.
 Expected values are computed *by hand* from the placement rules (the inclusive
-boundary, purity, the crossing-fiber penalty, the drift constraint), making
+boundary, purity, the crossing-fiber penalty, the pair-offset constraint), making
 each test an independent oracle -- it proves the rule is right rather than
 freezing whatever the code currently emits.
 
@@ -250,7 +250,7 @@ class TestCalculateRoiQuality:
 
 
 class TestAdaptiveRoiPairPlacement:
-    """adaptive_roi_pair_placement -- joint search, drift constraint, geometric mean.
+    """adaptive_roi_pair_placement -- joint search, pair-offset constraint, geometric mean.
 
     Uses sphere shape with a sub-voxel radius (0.5mm in 1mm voxels) so each mask
     is a SINGLE voxel: a position scores > 0 only when centred exactly on a
@@ -290,8 +290,10 @@ class TestAdaptiveRoiPairPlacement:
     def test_rejects_constraint_violating_higher_scoring_pair(self):
         v1, fa = self._empty_fields()
         self._good_voxel(v1, fa, (2, 4, 4), 2, fa_val=1.0)  # only proj position, z=4
-        self._good_voxel(v1, fa, (6, 4, 4), 1, fa_val=0.5)  # assoc near: drift ok, score 0.5
-        self._good_voxel(v1, fa, (6, 4, 6), 1, fa_val=1.0)  # assoc far: higher score, z-drift 2
+        self._good_voxel(v1, fa, (6, 4, 4), 1, fa_val=0.5)  # assoc near: pair offset ok, score 0.5
+        self._good_voxel(
+            v1, fa, (6, 4, 6), 1, fa_val=1.0
+        )  # assoc far: higher score, z pair offset 2
         rp, ra, _, _, combined = self._adaptive((2, 4, 4), (6, 4, 5), v1, fa)
         assert rp == (2, 4, 4)
         # The higher-scoring (6,4,6) violates |dz|<=1 against the proj ROI, so the
@@ -303,7 +305,7 @@ class TestAdaptiveRoiPairPlacement:
         # Pin the +-2 Z reach: the only proj optimum is 2 voxels away in Z.
         v1, fa = self._empty_fields()
         self._good_voxel(v1, fa, (4, 4, 4), 2, fa_val=1.0)  # proj at z=4
-        self._good_voxel(v1, fa, (2, 4, 4), 1, fa_val=1.0)  # assoc, drift ok
+        self._good_voxel(v1, fa, (2, 4, 4), 1, fa_val=1.0)  # assoc, pair offset ok
         rp, ra, _, _, _ = self._adaptive((4, 4, 2), (2, 4, 4), v1, fa)
         assert rp == (4, 4, 4)  # dz=+2 reached
         assert ra == (2, 4, 4)
@@ -348,7 +350,7 @@ class TestAdaptiveSearchConfig:
 
     def test_defaults_are_the_historical_values(self):
         c = AdaptiveSearchConfig()
-        assert (c.search_x, c.search_y, c.search_z, c.max_y_drift, c.max_z_drift) == (
+        assert (c.search_x, c.search_y, c.search_z, c.max_pair_y_offset, c.max_pair_z_offset) == (
             3,
             1,
             2,
@@ -361,10 +363,12 @@ class TestAdaptiveSearchConfig:
 
     def test_in_range_values_construct(self):
         # Both bounds are inclusive.
-        AdaptiveSearchConfig(search_x=1, search_y=4, search_z=1, max_y_drift=4, max_z_drift=1)
+        AdaptiveSearchConfig(
+            search_x=1, search_y=4, search_z=1, max_pair_y_offset=4, max_pair_z_offset=1
+        )
 
     @pytest.mark.parametrize(
-        "field", ["search_x", "search_y", "search_z", "max_y_drift", "max_z_drift"]
+        "field", ["search_x", "search_y", "search_z", "max_pair_y_offset", "max_pair_z_offset"]
     )
     @pytest.mark.parametrize("bad", [0, 5])
     def test_out_of_range_field_raises(self, field, bad):
@@ -413,15 +417,15 @@ class TestEnvelopeSteersSearch:
         assert rp_wide == (8, 6, 6)
         assert combined_wide > 0
 
-    def test_tighter_z_drift_excludes_a_pair_the_looser_one_admits(self):
+    def test_tighter_z_pair_offset_excludes_a_pair_the_looser_one_admits(self):
         v1, fa = self._fields()
         # Proj optimum at its centroid; the only assoc optimum is 2 voxels away
-        # in Z, so it is admissible only when max_z_drift allows a 2-voxel drift.
+        # in Z, so it is admissible only when max_pair_z_offset allows a 2-voxel offset.
         self._good(v1, fa, (4, 6, 6), 2, 1.0)  # proj at z=6
-        self._good(v1, fa, (8, 6, 8), 1, 1.0)  # assoc at z=8 -> z-drift 2
+        self._good(v1, fa, (8, 6, 8), 1, 1.0)  # assoc at z=8 -> z pair offset 2
         proj_c, assoc_c = (4, 6, 6), (8, 6, 6)
 
-        # Looser drift admits the z=8 assoc.
+        # Looser pair offset admits the z=8 assoc.
         _, ra_loose, _, _, combined_loose = adaptive_roi_pair_placement(
             proj_c,
             assoc_c,
@@ -431,12 +435,12 @@ class TestEnvelopeSteersSearch:
             self.VOX,
             size_mm=self.R,
             search_z=2,
-            max_z_drift=2,
+            max_pair_z_offset=2,
         )
         assert ra_loose == (8, 6, 8)
         assert combined_loose > 0
 
-        # Tighter drift (=1) excludes it -> no valid scoring pair -> originals.
+        # Tighter pair offset (=1) excludes it -> no valid scoring pair -> originals.
         _, _, _, _, combined_tight = adaptive_roi_pair_placement(
             proj_c,
             assoc_c,
@@ -446,6 +450,6 @@ class TestEnvelopeSteersSearch:
             self.VOX,
             size_mm=self.R,
             search_z=2,
-            max_z_drift=1,
+            max_pair_z_offset=1,
         )
         assert combined_tight == -1.0
