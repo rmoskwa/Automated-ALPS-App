@@ -110,8 +110,8 @@ the GUI, and an error before anything is written in the CLI.
     Registration, the results pages and the Console remain.
 21. **Readiness strip** reads "✓ Ready to run 1 subject (ROI-only)".
 22. **The selector is not remembered between launches.** The app opens on "Raw DWI"; the
-    selector changes only by the user's click or by loading a protocol file whose
-    `start_from` is `"fitted"`.
+    selector changes only by the user's click. The GUI does not load protocol files
+    (PRD 0024).
 
 ### CLI
 
