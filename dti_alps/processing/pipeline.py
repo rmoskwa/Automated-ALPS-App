@@ -13,6 +13,7 @@ from .alps_calculation import run_alps_calculation
 
 # Re-export classes for backward compatibility
 from .batch import BatchRunner
+from .constants import START_FROM_FITTED
 from .messages import Log, Stage, WorkerMessage
 from .state import BatchConfig, BatchState, OutputConfig, PipelineState, SubjectResult
 from .tool_runner import SubprocessToolRunner, ToolRunner
@@ -665,7 +666,9 @@ class PipelineRunner:
         # --- Staging setup ---
         staging_ctx = None
         staging_mgr = None
-        if self.state.staging_enabled:
+        # Staging moves raw inputs to fast storage for the early stages; an
+        # ROI-only run has neither.
+        if self.state.staging_enabled and self.state.start_from != START_FROM_FITTED:
             from .staging import StagingManager
 
             staging_mgr = StagingManager(log_callback=self._log)
@@ -693,6 +696,9 @@ class PipelineRunner:
 
         # Set up output paths
         self.state.setup_output_paths()
+
+        if self.state.start_from == START_FROM_FITTED:
+            return self._run_from_fitted_maps()
 
         # Denoising (optional)
         if self.state.run_denoising:
@@ -753,6 +759,44 @@ class PipelineRunner:
             return False
 
         # Cleanup unwanted output files based on output_config
+        self._cleanup_unwanted_outputs()
+
+        self._log("Pipeline completed successfully!")
+        return True
+
+    def _run_from_fitted_maps(self) -> bool:
+        """
+        Execute an ROI-only run: import the fitted maps, then place and calculate.
+
+        Denoising, Gibbs ringing removal, preprocessing and DTI fitting never
+        run. Registration is skipped because the import brought a warp with it.
+        The import is not a stage: it reports through ``Log`` alone.
+
+        Returns
+        -------
+        bool
+            True if the import and both stages completed successfully
+        """
+        from .fitted_maps import FittedMapsError, import_fitted_maps
+
+        try:
+            import_fitted_maps(self.state, self._log)
+        except (FittedMapsError, OSError) as e:
+            self._log(f"ERROR: could not import the fitted maps: {e}")
+            return False
+        self._log("Reusing the imported registration warp; registration skipped")
+
+        if self.cancelled:
+            return False
+
+        if not self.run_roi_placement():
+            return False
+        if self.cancelled:
+            return False
+
+        if not self.run_alps_calculation():
+            return False
+
         self._cleanup_unwanted_outputs()
 
         self._log("Pipeline completed successfully!")

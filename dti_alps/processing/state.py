@@ -17,6 +17,7 @@ from .constants import (
     DEFAULT_ROI_METHOD,
     DEFAULT_RPE_SCHEME,
     FA_THRESHOLD,
+    START_FROM_RAW,
     AdaptiveSearchConfig,
 )
 
@@ -96,6 +97,11 @@ class PipelineState:
     bvals_path: str | None = None
     reverse_pe_path: str | None = None
     json_sidecar_path: str | None = None
+
+    # Where the run starts: "raw" (the inputs above) or "fitted" (an ROI-only
+    # run, whose input is the fitted-maps folder).
+    start_from: str = START_FROM_RAW
+    fitted_dir: str | None = None
 
     # Denoising parameters
     run_denoising: bool = True
@@ -241,6 +247,9 @@ class BatchConfig:
     auto-extraction is enabled (e.g., readout_time from JSON sidecars).
     """
 
+    # Where the run starts: "raw" DWI, or "fitted" maps (an ROI-only run)
+    start_from: str = START_FROM_RAW
+
     # Denoising parameters
     run_denoising: bool = True
     dwidenoise_options: dict[str, Any] = field(default_factory=dict)
@@ -283,6 +292,9 @@ class BatchConfig:
     # Output settings
     output_dir: str = ""
     output_config: OutputConfig = field(default_factory=OutputConfig)
+
+    # The fitted-maps folder of an ROI-only run. Run placement, like output_dir.
+    fitted_dir: str | None = None
 
     # Staging settings
     staging_enabled: bool = False

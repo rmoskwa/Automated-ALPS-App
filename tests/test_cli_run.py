@@ -799,7 +799,7 @@ class _FakePipelineRunner:
 
     fail_ids: set = set()
 
-    def __init__(self, state, progress_callback=None):
+    def __init__(self, state, progress_callback=None, runner=None):
         self.state = state
         self.cancelled = False
 

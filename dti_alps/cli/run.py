@@ -30,6 +30,8 @@ from ..processing.constants import (
     ALPS_METHODS,
     FA_THRESHOLD,
     ROI_METHOD_OPTIONS,
+    START_FROM_FITTED,
+    START_FROM_RAW,
     AdaptiveSearchConfig,
 )
 from ..processing.state import BatchConfig
@@ -86,6 +88,10 @@ Examples:
 
   %(prog)s --subjects /data/cohort --output /data/out --resume
       Skip subjects already completed under this exact protocol.
+
+  %(prog)s --fitted /data/fitted/sub-01 --output /data/out
+      An ROI-only run: start from one subject's fitted maps (FA, tensor, V1
+      and a registration/ warp) and run only ROI placement and ALPS calculation.
 
 Exit codes:
   0  every subject completed        2  usage or configuration error
@@ -213,6 +219,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help=(
             "Reverse phase-encoding image for --dwi. The only way to override "
             "discovery's first-match guess (inert unless --rpe-scheme pair)"
+        ),
+    )
+    data.add_argument(
+        "--fitted",
+        metavar="DIR",
+        default=None,
+        help=(
+            "ROI-only run: one subject's fitted-maps folder, holding *_FA, "
+            "*_tensor (MRtrix component order) and *_V1 (.nii.gz), plus *_L2, "
+            "*_L3, *_V2, *_V3 for ALPS-PAS, and a registration/ subfolder with "
+            "the *_jhu2subject_warp_coef inverse warp. Only ROI placement and "
+            "ALPS calculation run; the folder is never written to"
         ),
     )
     data.add_argument(
@@ -411,6 +429,11 @@ def build_config(args: argparse.Namespace) -> BatchConfig:
 
     # Placement: flags only.
     config.output_dir = os.path.abspath(args.output)
+    if args.fitted:
+        # Supplying the folder selects the start point, as --synb0-dir selects
+        # its route. The reverse does not hold: see `execute`.
+        config.fitted_dir = os.path.abspath(args.fitted)
+        config.start_from = START_FROM_FITTED
     config.staging_enabled = args.staging
     config.staging_dir = args.staging_dir
 
@@ -521,6 +544,12 @@ def resolve_subjects(args: argparse.Namespace) -> list:
         subject_id_from_path,
     )
 
+    if args.fitted:
+        folder = os.path.abspath(args.fitted)
+        return [
+            SubjectFiles(folder_path=folder, subject_id=subject_id_from_path(folder, args.id_depth))
+        ]
+
     if args.dwi:
         folder = os.path.dirname(os.path.abspath(args.dwi))
         return [
@@ -546,10 +575,14 @@ def validate_data_flags(args: argparse.Namespace) -> str | None:
     """Return a usage error for the data flags, or ``None`` if they are coherent."""
     single = [args.dwi, args.bvec, args.bval]
 
+    if args.fitted and (args.subjects or any(single)):
+        return "--fitted and --subjects/--dwi/--bvec/--bval are mutually exclusive"
     if args.subjects and any(single):
         return "--subjects and --dwi/--bvec/--bval are mutually exclusive"
+    if args.fitted:
+        return None if args.id_depth >= 1 else f"--id-depth must be at least 1, got {args.id_depth}"
     if not args.subjects and not any(single):
-        return "one of --subjects or --dwi/--bvec/--bval is required"
+        return "one of --subjects, --dwi/--bvec/--bval or --fitted is required"
     if any(single) and not all(single):
         return "--dwi, --bvec and --bval must be given together"
     if args.id_depth < 1:
@@ -661,6 +694,7 @@ def execute(args: argparse.Namespace) -> int:
         check_reverse_pe_available,
         check_unique_subject_ids,
     )
+    from ..processing.fitted_maps import FittedMapsError, check_fitted_run
     from ..processing.run_log import LogFileSink
     from ..processing.state import BatchState
     from . import render
@@ -679,6 +713,14 @@ def execute(args: argparse.Namespace) -> int:
     except ProtocolError as err:
         return fail(str(err))
 
+    from_fitted = config.start_from == START_FROM_FITTED
+    if from_fitted and not args.fitted:
+        # The folder is run placement, so an ROI-only protocol cannot carry it.
+        return fail(
+            f"{args.config} describes an ROI-only run (start_from: {START_FROM_FITTED}). "
+            f"Pass --fitted DIR, or set start_from to {START_FROM_RAW}"
+        )
+
     subjects = resolve_subjects(args)
     if not subjects:
         return fail("no subjects found. Check the paths given to --subjects")
@@ -688,15 +730,25 @@ def execute(args: argparse.Namespace) -> int:
     except SubjectIdCollisionError as err:
         return fail(str(err))
 
+    inspection = None
     try:
-        check_reverse_pe_available(subjects, config.rpe_scheme, config.use_synb0)
-    except MissingReversePeError as err:
+        if from_fitted:
+            inspection = check_fitted_run(config, subjects[0].subject_id)
+        else:
+            check_reverse_pe_available(subjects, config.rpe_scheme, config.use_synb0)
+    except (MissingReversePeError, FittedMapsError) as err:
         return fail(str(err))
 
     missing = preflight(config.use_synb0)
 
     if args.dry_run:
-        for line in render.format_subject_table(subjects, config.output_dir, args.id_depth):
+        if inspection is not None:
+            table = render.format_fitted_table(
+                subjects[0].subject_id, inspection, config.output_dir
+            )
+        else:
+            table = render.format_subject_table(subjects, config.output_dir, args.id_depth)
+        for line in table:
             print(line)
         if args.resume:
             done, todo = partition_for_resume(subjects, config)
@@ -710,7 +762,8 @@ def execute(args: argparse.Namespace) -> int:
             print(line, file=sys.stderr)
         return EXIT_PREFLIGHT
 
-    invalid = [s.subject_id for s in subjects if not s.is_valid]
+    # An ROI-only subject has no DWI; its inputs were inspected above.
+    invalid = [] if from_fitted else [s.subject_id for s in subjects if not s.is_valid]
     if invalid:
         return fail("these subjects are missing required files: " + ", ".join(invalid[:10]))
 

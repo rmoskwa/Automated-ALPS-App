@@ -128,3 +128,22 @@ def format_subject_table(subjects, output_dir: str, id_depth: int) -> list[str]:
         lines.append(f"    output: {os.path.join(output_dir, subject.subject_id)}")
         lines.append("")
     return lines
+
+
+def format_fitted_table(subject_id: str, inspection, output_dir: str) -> list[str]:
+    """
+    The ``--dry-run`` table of an ROI-only run: the maps found, and where they land.
+
+    Called only for a folder that passed ``check_fitted_run``, so every file
+    listed was found.
+    """
+    import os
+
+    lines = ["1 subject resolved (ROI-only run):", "", f"  {subject_id}"]
+    lines.append(f"    fitted maps:  {inspection.folder}")
+    for item in inspection.files:
+        lines.append(f"      {item.suffix + ':':<8}{os.path.basename(item.path)}")
+    lines.append("    registration: reusing existing warp")
+    lines.append(f"    output:       {os.path.join(output_dir, subject_id)}")
+    lines.append("")
+    return lines

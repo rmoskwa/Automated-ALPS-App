@@ -1,0 +1,310 @@
+"""
+An ROI-only run, driven from the batch route across the ToolRunner seam.
+
+The fitted-maps folder holds small real volumes, so ROI placement and ALPS
+calculation run for real. The only thing faked is the toolchain: every external
+command goes to a recording runner, which stands in for ``applywarp`` by writing
+a transformed template with a few voxels set.
+"""
+
+import csv
+import hashlib
+from pathlib import Path
+
+import nibabel as nib
+import numpy as np
+import pytest
+
+from dti_alps.processing.batch import BatchRunner
+from dti_alps.processing.config_io import protocol_hash
+from dti_alps.processing.discovery import SubjectFiles
+from dti_alps.processing.fitted_maps import FittedMapsError
+from dti_alps.processing.messages import Log, Stage
+from dti_alps.processing.registration.fsl import FSLRegistration
+from dti_alps.processing.results_layout import read_alps_csv, read_completion_marker
+from dti_alps.processing.state import BatchConfig, BatchState
+from tests.fakes import FakeToolRunner
+
+GRID = (20, 20, 12)
+AFFINE = np.diag([2.0, 2.0, 2.0, 1.0])
+SUBJECT = "sub-01"
+
+# Where the stand-in applywarp puts each template, in voxels.
+ROI_CENTRES = {
+    "left_proj": (6, 10, 6),
+    "left_assoc": (3, 10, 6),
+    "right_proj": (13, 10, 6),
+    "right_assoc": (16, 10, 6),
+}
+
+EARLY_STAGE_TOOLS = {"dwidenoise", "mrdegibbs", "dwifslpreproc", "dwi2tensor", "tensor2metric"}
+REGISTRATION_TOOLS = {"dwi2mask", "dwiextract", "mrmath", "fslmaths", "flirt", "fnirt", "invwarp"}
+
+
+class WarpingToolRunner(FakeToolRunner):
+    """A recording runner whose ``applywarp`` writes the transformed template."""
+
+    def run(self, cmd, *, on_line=None, cancel_check=None):
+        result = super().run(cmd, on_line=on_line, cancel_check=cancel_check)
+        if Path(cmd[0]).name == "applywarp":
+            out = next(a.split("=", 1)[1] for a in cmd if a.startswith("--out="))
+            centre = next(c for name, c in ROI_CENTRES.items() if f"_{name}_" in Path(out).name)
+            data = np.zeros(GRID, dtype=np.float32)
+            data[centre] = 1
+            nib.save(nib.Nifti1Image(data, AFFINE), out)
+        return result
+
+
+def _save(path, data):
+    nib.save(nib.Nifti1Image(data.astype(np.float32), AFFINE), str(path))
+
+
+def make_fitted_folder(root, prefix="scan7") -> Path:
+    """One subject's fitted maps under a prefix that is not the subject id."""
+    folder = root / "fitted" / SUBJECT
+    (folder / "registration").mkdir(parents=True)
+    rng = np.random.default_rng(0)
+
+    _save(folder / f"{prefix}_FA.nii.gz", np.full(GRID, 0.5))
+    _save(folder / f"{prefix}_tensor.nii.gz", rng.uniform(0.5e-3, 1.5e-3, (*GRID, 6)))
+    for name, axis in (("V1", 0), ("V2", 1), ("V3", 2)):
+        vectors = np.zeros((*GRID, 3))
+        vectors[..., axis] = 1
+        _save(folder / f"{prefix}_{name}.nii.gz", vectors)
+    for name in ("L2", "L3"):
+        _save(folder / f"{prefix}_{name}.nii.gz", rng.uniform(0.3e-3, 0.6e-3, GRID))
+
+    _save(folder / "registration" / f"{prefix}_jhu2subject_warp_coef.nii.gz", np.zeros(GRID))
+    _save(folder / "registration" / f"{prefix}_brain_mask.nii.gz", np.ones(GRID))
+    return folder
+
+
+def snapshot(folder: Path) -> dict[str, str]:
+    """Every file under ``folder``, by relative path, with a digest of its bytes."""
+    return {
+        str(p.relative_to(folder)): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(folder.rglob("*"))
+        if p.is_file()
+    }
+
+
+@pytest.fixture
+def fsl_present(monkeypatch, tmp_path):
+    """Get ROI placement past its FSL-presence gate without FSL installed."""
+    monkeypatch.setattr(FSLRegistration, "_get_fsl_bin_dir", lambda self: tmp_path / "fslbin")
+
+
+def run_roi_only(folder, output, **config_overrides):
+    """Run a batch of one from ``folder``; returns (success, state, runner, messages)."""
+    config = BatchConfig(
+        start_from="fitted", fitted_dir=str(folder), output_dir=str(output), **config_overrides
+    )
+    state = BatchState(
+        config=config, subjects=[SubjectFiles(folder_path=str(folder), subject_id=SUBJECT)]
+    )
+    fake = WarpingToolRunner()
+    messages = []
+    success = BatchRunner(state, progress_callback=messages.append, runner=fake).run_batch()
+    return success, state, fake, messages
+
+
+def logs(messages) -> str:
+    return "\n".join(m.text for m in messages if isinstance(m, Log))
+
+
+@pytest.mark.usefixtures("fsl_present")
+class TestRoiOnlyRunReusingAWarp:
+    def test_writes_an_ordinary_results_folder(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        output = tmp_path / "out"
+
+        success, state, _, messages = run_roi_only(folder, output)
+
+        assert success, logs(messages)
+        marker = read_completion_marker(output / SUBJECT)
+        assert marker.status == "completed"
+        assert marker.protocol_hash == protocol_hash(state.config)
+        assert set(marker.alps_by_shape) == {"rois", "rois_adaptive"}
+
+        table = read_alps_csv(output / "alps_results.csv")
+        assert table.method == "Both"
+        row = table.rows[SUBJECT]
+        assert row.status == "completed"
+        assert row.lab_combined is not None and row.pas_combined is not None
+
+        for roi_dir in ("rois", "rois_adaptive"):
+            for name in ROI_CENTRES:
+                assert (output / SUBJECT / roi_dir / f"{SUBJECT}_{name}.nii.gz").is_file()
+
+    def test_the_result_is_accepted_by_the_viewer_the_report_and_reanalysis(
+        self, tmp_path, monkeypatch
+    ):
+        from dti_alps.gui.viewer_model import SessionView, ViewerModel
+        from dti_alps.processing import reanalysis
+        from dti_alps.processing.report import generate_reports
+
+        folder = make_fitted_folder(tmp_path)
+        output = tmp_path / "out"
+        run_roi_only(folder, output)
+
+        session = ViewerModel().load_session(output)
+        assert isinstance(session, SessionView)
+        assert [s.subject_id for s in session.subjects] == [SUBJECT]
+        assert session.subjects[0].brain_mask_path is not None
+
+        assert set(generate_reports(str(output))) == {"rois", "rois_adaptive"}
+
+        monkeypatch.setattr(reanalysis, "_get_fsl_bin_dir", lambda: tmp_path / "fslbin")
+        results = reanalysis.run_reanalysis(
+            output_dir=str(output),
+            roi_shape=reanalysis.ROIShape(shape_type="sphere", sphere_radius=3.0),
+            roi_method="Standard",
+            runner=WarpingToolRunner(),
+        )
+        assert [(r.subject_id, r.status) for r in results] == [(SUBJECT, "completed")]
+
+    def test_results_csv_keeps_todays_columns(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        output = tmp_path / "out"
+
+        run_roi_only(folder, output, alps_method="ALPS-LAB")
+
+        with open(output / "alps_results.csv", newline="") as f:
+            header = next(csv.reader(f))
+        assert header == [
+            "Filename",
+            "Left Hemisphere ALPS-LAB",
+            "Right Hemisphere ALPS-LAB",
+            "Combined ALPS-LAB",
+            "Status",
+            "Error",
+        ]
+
+    def test_issues_only_the_template_transforms(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+
+        success, _, fake, messages = run_roi_only(folder, tmp_path / "out")
+
+        assert success, logs(messages)
+        issued = [Path(cmd[0]).name for cmd in fake.calls]
+        assert not set(issued) & (EARLY_STAGE_TOOLS | REGISTRATION_TOOLS)
+        # One transform per template: regenerated once, then cached across passes.
+        assert issued == ["applywarp"] * 4
+
+    def test_no_early_stage_is_announced(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+
+        _, _, _, messages = run_roi_only(folder, tmp_path / "out")
+
+        assert {m.stage for m in messages if isinstance(m, Stage)} == {"roi", "results"}
+
+    def test_imported_files_carry_the_subject_id(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        subject_dir = tmp_path / "out" / SUBJECT
+
+        run_roi_only(folder, tmp_path / "out")
+
+        for suffix in ("FA", "tensor", "V1", "L2", "L3", "V2", "V3"):
+            source = folder / f"scan7_{suffix}.nii.gz"
+            imported = subject_dir / f"{SUBJECT}_{suffix}.nii.gz"
+            assert imported.read_bytes() == source.read_bytes()
+        for name in ("jhu2subject_warp_coef", "brain_mask"):
+            assert (subject_dir / "registration" / f"{SUBJECT}_{name}.nii.gz").is_file()
+        assert not list(subject_dir.rglob("scan7_*"))
+
+    @pytest.mark.parametrize("method", ["ALPS-PAS", "Both"])
+    def test_pas_maps_are_copied_when_the_method_needs_them(self, tmp_path, method):
+        folder = make_fitted_folder(tmp_path)
+
+        run_roi_only(folder, tmp_path / "out", alps_method=method)
+
+        for suffix in ("L2", "L3", "V2", "V3"):
+            assert (tmp_path / "out" / SUBJECT / f"{SUBJECT}_{suffix}.nii.gz").is_file()
+
+    def test_pas_maps_are_not_copied_for_alps_lab(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+
+        success, _, _, messages = run_roi_only(folder, tmp_path / "out", alps_method="ALPS-LAB")
+
+        assert success, logs(messages)
+        for suffix in ("L2", "L3", "V2", "V3"):
+            assert not (tmp_path / "out" / SUBJECT / f"{SUBJECT}_{suffix}.nii.gz").exists()
+
+    def test_pas_maps_from_an_earlier_run_do_not_reach_an_alps_lab_run(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        output = tmp_path / "out"
+
+        run_roi_only(folder, output, alps_method="Both")
+        run_roi_only(folder, output, alps_method="ALPS-LAB")
+
+        assert not (output / SUBJECT / f"{SUBJECT}_L2.nii.gz").exists()
+
+    def test_the_fitted_maps_folder_is_untouched(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        before = snapshot(folder)
+
+        run_roi_only(folder, tmp_path / "out")
+
+        assert snapshot(folder) == before
+
+    def test_the_log_shows_the_import_and_the_warp_reuse(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+
+        _, _, _, messages = run_roi_only(folder, tmp_path / "out")
+
+        text = logs(messages)
+        assert f"Importing fitted maps from {folder}" in text
+        assert "Reusing the imported registration warp" in text
+
+    def test_a_missing_brain_mask_is_tolerated(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        (folder / "registration" / "scan7_brain_mask.nii.gz").unlink()
+
+        success, _, _, messages = run_roi_only(folder, tmp_path / "out")
+
+        assert success, logs(messages)
+
+    def test_two_brain_masks_are_not_guessed_between(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        _save(folder / "registration" / "other_brain_mask.nii.gz", np.ones(GRID))
+        output = tmp_path / "out"
+
+        success, _, _, messages = run_roi_only(folder, output)
+
+        assert success, logs(messages)
+        assert not (output / SUBJECT / "registration" / f"{SUBJECT}_brain_mask.nii.gz").exists()
+        assert "brain mask" in logs(messages)
+
+
+class TestRefusedBeforeAnythingIsWritten:
+    def test_an_incomplete_folder(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        (folder / "scan7_tensor.nii.gz").unlink()
+        output = tmp_path / "out"
+
+        with pytest.raises(FittedMapsError, match="tensor"):
+            run_roi_only(folder, output)
+
+        assert not output.exists()
+
+    @pytest.mark.parametrize("where", ["folder", "parent"])
+    def test_output_that_is_the_source(self, tmp_path, where):
+        folder = make_fitted_folder(tmp_path)
+        before = snapshot(folder.parent)
+
+        with pytest.raises(FittedMapsError, match="output directory"):
+            run_roi_only(folder, folder if where == "folder" else folder.parent)
+
+        assert snapshot(folder.parent) == before
+
+    def test_a_subject_folder_linked_to_the_source(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        output = tmp_path / "out"
+        output.mkdir()
+        (output / SUBJECT).symlink_to(folder, target_is_directory=True)
+        before = snapshot(folder)
+
+        with pytest.raises(FittedMapsError, match="output directory"):
+            run_roi_only(folder, output)
+
+        assert snapshot(folder) == before
