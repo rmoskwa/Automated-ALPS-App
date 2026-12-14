@@ -37,6 +37,10 @@ ROI_CENTRES = {
     "right_assoc": (16, 10, 6),
 }
 
+# The pipeline's tensor is in MRtrix component order, D11 D22 D33 D12 D13 D23.
+# FSL writes Dxx Dxy Dxz Dyy Dyz Dzz: these MRtrix volumes, in this order.
+FSL_ORDER = [0, 3, 4, 1, 5, 2]
+
 EARLY_STAGE_TOOLS = {"dwidenoise", "mrdegibbs", "dwifslpreproc", "dwi2tensor", "tensor2metric"}
 REGISTRATION_TOOLS = {"dwi2mask", "dwiextract", "mrmath", "fslmaths", "flirt", "fnirt", "invwarp"}
 
@@ -62,19 +66,26 @@ class RegisteringToolRunner(WarpingToolRunner):
         result = super().run(cmd, on_line=on_line, cancel_check=cancel_check)
         tool = Path(cmd[0]).name
         if tool == "dwi2mask":
-            _save(cmd[2], np.ones(GRID))
+            save_image(cmd[2], np.ones(GRID))
         elif tool == "fslmaths":
-            _save(cmd[4], np.full(GRID, 0.5))
+            save_image(cmd[4], np.full(GRID, 0.5))
         elif tool == "flirt":
             Path(cmd[cmd.index("-omat") + 1]).write_text("1 0 0 0\n0 1 0 0\n0 0 1 0\n0 0 0 1\n")
         elif tool in ("fnirt", "invwarp"):
             flag = "--cout=" if tool == "fnirt" else "--out="
-            _save(next(a.split("=", 1)[1] for a in cmd if a.startswith(flag)), np.zeros(GRID))
+            save_image(next(a.split("=", 1)[1] for a in cmd if a.startswith(flag)), np.zeros(GRID))
         return result
 
 
-def _save(path, data):
+def save_image(path, data):
     nib.save(nib.Nifti1Image(data.astype(np.float32), AFFINE), str(path))
+
+
+def mrtrix_order_tensor(rng) -> np.ndarray:
+    """Positive diagonal components, then smaller off-diagonal ones of either sign."""
+    diagonal = rng.uniform(0.5e-3, 1.5e-3, (*GRID, 3))
+    off_diagonal = rng.uniform(-2e-4, 2e-4, (*GRID, 3))
+    return np.concatenate([diagonal, off_diagonal], axis=-1)
 
 
 def make_fitted_folder(root, prefix="scan7", warp=True) -> Path:
@@ -88,21 +99,23 @@ def make_fitted_folder(root, prefix="scan7", warp=True) -> Path:
     folder.mkdir(parents=True)
     rng = np.random.default_rng(0)
 
-    _save(folder / f"{prefix}_FA.nii.gz", np.full(GRID, 0.5))
-    _save(folder / f"{prefix}_tensor.nii.gz", rng.uniform(0.5e-3, 1.5e-3, (*GRID, 6)))
+    save_image(folder / f"{prefix}_FA.nii.gz", np.full(GRID, 0.5))
+    save_image(folder / f"{prefix}_tensor.nii.gz", mrtrix_order_tensor(rng))
     for name, axis in (("V1", 0), ("V2", 1), ("V3", 2)):
         vectors = np.zeros((*GRID, 3))
         vectors[..., axis] = 1
-        _save(folder / f"{prefix}_{name}.nii.gz", vectors)
+        save_image(folder / f"{prefix}_{name}.nii.gz", vectors)
     for name in ("L2", "L3"):
-        _save(folder / f"{prefix}_{name}.nii.gz", rng.uniform(0.3e-3, 0.6e-3, GRID))
+        save_image(folder / f"{prefix}_{name}.nii.gz", rng.uniform(0.3e-3, 0.6e-3, GRID))
 
     if warp:
         (folder / "registration").mkdir()
-        _save(folder / "registration" / f"{prefix}_jhu2subject_warp_coef.nii.gz", np.zeros(GRID))
-        _save(folder / "registration" / f"{prefix}_brain_mask.nii.gz", np.ones(GRID))
+        save_image(
+            folder / "registration" / f"{prefix}_jhu2subject_warp_coef.nii.gz", np.zeros(GRID)
+        )
+        save_image(folder / "registration" / f"{prefix}_brain_mask.nii.gz", np.ones(GRID))
     else:
-        _save(folder / f"{prefix}_dwi_preproc.nii.gz", np.ones((*GRID, 3)))
+        save_image(folder / f"{prefix}_dwi_preproc.nii.gz", np.ones((*GRID, 3)))
         (folder / f"{prefix}_bvecs_preproc").write_text("0 1 0\n0 0 1\n0 0 0\n")
         (folder / f"{prefix}_bvals_preproc").write_text("0 1000 1000\n")
     return folder
@@ -304,7 +317,7 @@ class TestRoiOnlyRunReusingAWarp:
 
     def test_two_brain_masks_are_not_guessed_between(self, tmp_path):
         folder = make_fitted_folder(tmp_path)
-        _save(folder / "registration" / "other_brain_mask.nii.gz", np.ones(GRID))
+        save_image(folder / "registration" / "other_brain_mask.nii.gz", np.ones(GRID))
         output = tmp_path / "out"
 
         success, _, _, messages = run_roi_only(folder, output)
@@ -412,6 +425,52 @@ class TestRoiOnlyRunWithoutAWarp:
 
         assert success is False
         assert not earlier_warp.exists()
+
+
+@pytest.mark.usefixtures("fsl_present")
+class TestTensorOrder:
+    def test_an_fsl_order_tensor_fails_the_subject(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        tensor = folder / "scan7_tensor.nii.gz"
+        save_image(tensor, nib.load(tensor).get_fdata()[..., FSL_ORDER])
+
+        success, state, fake, messages = run_roi_only(folder, tmp_path / "out")
+
+        assert success is False
+        assert state.results[0].status == "failed"
+        assert state.results[0].alps_lab_bilateral is None
+        assert "FSL component order" in logs(messages)
+        assert fake.calls == []
+        assert not any(isinstance(m, Stage) for m in messages)
+
+    def test_the_expected_order_passes_and_the_run_completes(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+
+        success, state, _, messages = run_roi_only(folder, tmp_path / "out")
+
+        assert success is True
+        assert state.results[0].status == "completed"
+        assert "FSL component order" not in logs(messages)
+
+    def test_a_few_voxels_that_are_not_numbers_do_not_fail_the_check(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        tensor = folder / "scan7_tensor.nii.gz"
+        data = nib.load(tensor).get_fdata()
+        data[0, 0, 0] = np.nan
+        save_image(tensor, data)
+
+        _, _, _, messages = run_roi_only(folder, tmp_path / "out")
+
+        assert "FSL component order" not in logs(messages)
+
+    def test_an_fa_map_of_several_volumes_fails_the_subject_by_name(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        save_image(folder / "scan7_FA.nii.gz", np.full((*GRID, 2), 0.5))
+
+        success, _, _, messages = run_roi_only(folder, tmp_path / "out")
+
+        assert success is False
+        assert "sub-01_FA.nii.gz" in logs(messages)
 
 
 class TestRefusedBeforeAnythingIsWritten:

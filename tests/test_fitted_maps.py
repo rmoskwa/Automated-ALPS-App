@@ -1,11 +1,13 @@
 """
 Tests for fitted-maps folder inspection (``processing/fitted_maps.py``).
 
-Inspection only looks at names, so the folders here hold empty files. The import
-and the run built on it are driven from the batch route in
-``tests/test_roi_only_run.py``.
+Inspection looks at names and headers, so the maps here are small images of
+zeros and every other file is empty. The import and the run built on it are
+driven from the batch route in ``tests/test_roi_only_run.py``.
 """
 
+import nibabel as nib
+import numpy as np
 import pytest
 
 from dti_alps.processing.fitted_maps import (
@@ -23,13 +25,24 @@ PAS_SUFFIXES = ("L2", "L3", "V2", "V3")
 WARP = "jhu2subject_warp_coef"
 DWI_NAMES = ("dwi_preproc.nii.gz", "bvecs_preproc", "bvals_preproc")
 DWI_SUFFIXES = ("dwi_preproc", "bvecs_preproc", "bvals_preproc")
+GRID = (4, 5, 6)
+AFFINE = np.diag([2.0, 2.0, 2.0, 1.0])
+# How many volumes each map holds; a suffix not listed is a single volume.
+VOLUMES = {"tensor": 6, "V1": 3, "V2": 3, "V3": 3}
+
+
+def save_map(path, grid=GRID, volumes=None, affine=AFFINE):
+    """Write an image of zeros: 3D when ``volumes`` is None, else 4D."""
+    shape = grid if volumes is None else (*grid, volumes)
+    nib.save(nib.Nifti1Image(np.zeros(shape, dtype=np.float32), affine), str(path))
 
 
 def make_folder(
     tmp_path, suffixes=LAB_SUFFIXES + PAS_SUFFIXES, warp=True, prefix="scan7", dwi=DWI_NAMES
 ):
     """
-    A fitted-maps folder of empty files named with the pipeline's suffixes.
+    A fitted-maps folder named with the pipeline's suffixes: well-formed maps
+    on one grid, and empty files for everything else.
 
     With a warp it holds no preprocessed DWI; without one it holds the ``dwi``
     names given.
@@ -37,7 +50,7 @@ def make_folder(
     folder = tmp_path / "fitted" / "sub-01"
     folder.mkdir(parents=True)
     for suffix in suffixes:
-        (folder / f"{prefix}_{suffix}.nii.gz").write_bytes(b"")
+        save_map(folder / f"{prefix}_{suffix}.nii.gz", volumes=VOLUMES.get(suffix))
     for name in () if warp else dwi:
         (folder / f"{prefix}_{name}").write_bytes(b"")
     if warp:
@@ -175,6 +188,71 @@ class TestInspection:
         assert statuses(inspection) == dict.fromkeys(LAB_SUFFIXES, MISSING)
 
 
+class TestHeaderChecks:
+    def test_a_well_formed_folder_has_no_header_problems(self, tmp_path):
+        folder = make_folder(tmp_path)
+
+        assert inspect_fitted_maps(str(folder), "Both").header_problems == ()
+
+    def test_a_map_on_another_grid_is_named(self, tmp_path):
+        folder = make_folder(tmp_path)
+        save_map(folder / "scan7_V1.nii.gz", grid=(4, 5, 7), volumes=3)
+
+        inspection = inspect_fitted_maps(str(folder), "ALPS-LAB")
+
+        (problem,) = inspection.header_problems
+        assert problem.path == str(folder / "scan7_V1.nii.gz")
+        assert "grid" in problem.message
+        assert inspection.ok is False
+
+    def test_a_map_with_the_same_dimensions_elsewhere_in_space_is_named(self, tmp_path):
+        folder = make_folder(tmp_path)
+        save_map(folder / "scan7_V1.nii.gz", volumes=3, affine=np.diag([1.0, 1.0, 1.0, 1.0]))
+
+        (problem,) = inspect_fitted_maps(str(folder), "ALPS-LAB").header_problems
+
+        assert problem.path == str(folder / "scan7_V1.nii.gz")
+        assert "grid" in problem.message
+
+    @pytest.mark.parametrize("volumes", [None, 3, 9])
+    def test_a_tensor_without_six_volumes_is_named(self, tmp_path, volumes):
+        folder = make_folder(tmp_path)
+        save_map(folder / "scan7_tensor.nii.gz", volumes=volumes)
+
+        inspection = inspect_fitted_maps(str(folder), "ALPS-LAB")
+
+        (problem,) = inspection.header_problems
+        assert problem.path == str(folder / "scan7_tensor.nii.gz")
+        assert "6 volumes" in problem.message
+        assert inspection.ok is False
+
+    @pytest.mark.parametrize("suffix", ["V1", "V2", "V3"])
+    def test_an_eigenvector_map_without_three_volumes_is_named(self, tmp_path, suffix):
+        folder = make_folder(tmp_path)
+        save_map(folder / f"scan7_{suffix}.nii.gz", volumes=6)
+
+        inspection = inspect_fitted_maps(str(folder), "Both")
+
+        (problem,) = inspection.header_problems
+        assert problem.path == str(folder / f"scan7_{suffix}.nii.gz")
+        assert "3 volumes" in problem.message
+        assert inspection.ok is False
+
+    def test_a_map_that_is_not_an_image_is_named(self, tmp_path):
+        folder = make_folder(tmp_path)
+        (folder / "scan7_FA.nii.gz").write_bytes(b"")
+
+        (problem,) = inspect_fitted_maps(str(folder), "ALPS-LAB").header_problems
+
+        assert problem.path == str(folder / "scan7_FA.nii.gz")
+
+    def test_maps_the_method_does_not_need_are_not_checked(self, tmp_path):
+        folder = make_folder(tmp_path)
+        save_map(folder / "scan7_V2.nii.gz", grid=(9, 9, 9), volumes=1)
+
+        assert inspect_fitted_maps(str(folder), "ALPS-LAB").header_problems == ()
+
+
 class TestCheckFittedRun:
     """The refusal both front ends reach before anything is written."""
 
@@ -203,6 +281,13 @@ class TestCheckFittedRun:
         (folder / "other_V1.nii.gz").write_bytes(b"")
 
         with pytest.raises(FittedMapsError, match=r"other_V1\.nii\.gz"):
+            check_fitted_run(self._config(folder, tmp_path / "out"), "sub-01")
+
+    def test_a_header_problem_names_the_file(self, tmp_path):
+        folder = make_folder(tmp_path)
+        save_map(folder / "scan7_tensor.nii.gz", volumes=3)
+
+        with pytest.raises(FittedMapsError, match=r"scan7_tensor\.nii\.gz.*6 volumes"):
             check_fitted_run(self._config(folder, tmp_path / "out"), "sub-01")
 
     def test_a_folder_without_a_warp_passes_when_it_holds_the_dwi(self, tmp_path):

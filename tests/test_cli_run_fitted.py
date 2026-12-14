@@ -8,6 +8,7 @@ written, and that the flags reach the engine.
 
 import json
 
+import numpy as np
 import pytest
 
 from dti_alps.cli import run as run_verb
@@ -17,9 +18,11 @@ from dti_alps.processing.config_io import write_protocol
 from dti_alps.processing.registration.fsl import FSLRegistration
 from dti_alps.processing.state import BatchConfig
 from tests.test_roi_only_run import (
+    GRID,
     SUBJECT,
     RegisteringToolRunner,
     make_fitted_folder,
+    save_image,
     snapshot,
 )
 
@@ -136,6 +139,28 @@ class TestRefusal:
 
         assert code == EXIT_USAGE
         assert "other_FA.nii.gz" in capsys.readouterr().err
+        assert not output.exists()
+
+    @pytest.mark.parametrize(
+        "name, shape, said",
+        [
+            ("scan7_V1.nii.gz", (10, 10, 6, 3), "grid"),
+            ("scan7_tensor.nii.gz", (*GRID, 3), "6 volumes"),
+            ("scan7_V1.nii.gz", (*GRID, 6), "3 volumes"),
+        ],
+    )
+    def test_a_malformed_map_is_an_error_and_writes_nothing(
+        self, tmp_path, toolchain, capsys, name, shape, said
+    ):
+        folder = make_fitted_folder(tmp_path)
+        save_image(folder / name, np.zeros(shape))
+        output = tmp_path / "out"
+
+        code = run_verb.execute(_parse("--fitted", str(folder), "--output", str(output)))
+
+        err = capsys.readouterr().err
+        assert code == EXIT_USAGE
+        assert name in err and said in err
         assert not output.exists()
 
     def test_output_that_is_the_fitted_folders_parent(self, tmp_path, toolchain, capsys):

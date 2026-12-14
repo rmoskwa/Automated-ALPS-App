@@ -769,22 +769,30 @@ class PipelineRunner:
         Execute an ROI-only run: import the fitted maps, then place and calculate.
 
         Denoising, Gibbs ringing removal, preprocessing and DTI fitting never
-        run. Registration runs only when the import brought no warp with it,
-        building its brain mask from the preprocessed DWI where it lies in the
-        fitted-maps folder. The import is not a stage: it reports through
-        ``Log`` alone.
+        run. The imported tensor must be in MRtrix component order; one that
+        is not fails the subject here, before any stage. Registration runs
+        only when the import brought no warp with it, building its brain mask
+        from the preprocessed DWI where it lies in the fitted-maps folder. The
+        import is not a stage: it reports through ``Log`` alone, and so does
+        the tensor-order check.
 
         Returns
         -------
         bool
             True if the import and every stage that ran completed successfully
         """
-        from .fitted_maps import FittedMapsError, import_fitted_maps
+        from .fitted_maps import FittedMapsError, check_tensor_order, import_fitted_maps
 
         try:
             inspection = import_fitted_maps(self.state, self._log)
         except (FittedMapsError, OSError) as e:
             self._log(f"ERROR: could not import the fitted maps: {e}")
+            return False
+
+        try:
+            check_tensor_order(self.state.tensor_path, self.state.fa_path)
+        except FittedMapsError as e:
+            self._log(f"ERROR: {e}")
             return False
 
         if self.cancelled:
