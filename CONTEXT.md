@@ -364,7 +364,14 @@ The typed protocol a background worker sends to a front end. Produced in `proces
     (`can_pick_fitted_by_hand`); and every folder issue collapses into the one
     Blocker "N folders have issues", the ready text counting the subjects.
     `fitted_folder_views` is the list's rows (Subject ID, folder, and a binary
-    status, "OK" or "Issue"). Conditions of stages that will not run (readout,
+    status worded "OK" or as a short summary of the folder issue, such as
+    "2 missing, 1 ambiguous, header mismatch", counted from the role table the
+    folder shows; the adapter tints an affected row amber). With two or more,
+    the role table shows the **selected folder** (`FormState.selected_fitted_folder`,
+    kept in range by `shown_fitted_folder`): after an Add the first affected
+    folder (`folder_selected_after_add`), else the first; after a Remove the
+    selected folder if kept, else the one moved into its place
+    (`folder_selected_after_remove`). Conditions of stages that will not run (readout,
     reverse PE, synB0 folder) never block. `fitted_row_views`, `hidden_pages` and
     `preflight_query` are the other decisions the adapter delegates. The selector
     is never persisted: the app opens on raw DWI every launch.
