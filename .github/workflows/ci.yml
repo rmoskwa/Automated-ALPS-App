@@ -70,6 +70,13 @@ jobs:
         with:
           environment-file: tests/tool-environment.yml
           cache-environment: true
+          # FSL's channel resets connections under parallel downloads: fetch one
+          # package at a time and retry patiently. Only an uncached build asks it.
+          condarc: |
+            download_threads: 1
+            remote_max_retries: 10
+            remote_backoff_factor: 3
+            remote_connect_timeout_secs: 60
       - name: Cache reference data
         uses: actions/cache@v4
         with:
