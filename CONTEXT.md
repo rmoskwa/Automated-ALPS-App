@@ -107,7 +107,7 @@ analysis shareable, and it is load-bearing wherever configuration is written to 
   collaborator unchanged. This is the only thing a **protocol file** carries.
   _Avoid_: config, settings, preset.
 - **Run placement** — where one invocation lands: the output directory, the staging
-  choice, and the fitted inputs of an ROI-only run. Machine- and invocation-specific, and never serialized into a protocol file.
+  choice, and each subject's fitted inputs in an ROI-only run. Machine- and invocation-specific, and never serialized into a protocol file.
   _Avoid_: output config (that name already means the retention flags).
 - **Protocol hash** — a stable digest of a protocol, stored beside a subject's results
   so a later run can tell whether it was produced under the *same* analysis.
@@ -170,15 +170,19 @@ The artifact the engine writes and the viewer/reports read. Owned by
     `inverse_warp_glob`. Written by registration and by the fitted-maps import;
     found by reanalysis, and the default name pattern of the `warp` role.
   - **Fitted-maps import** — `processing/fitted_maps.py`, working from the **fitted
-    inputs** as a role → path mapping (`BatchConfig.fitted_inputs`, run placement:
-    never in a protocol file, never hashed). `ROLES` is the fixed, ordered role list
+    inputs** as a role → path mapping **per subject** (`SubjectFiles.fitted_inputs`:
+    each subject of an ROI-only run carries its own, and there is no batch-wide one.
+    Run placement: never in a protocol file, never hashed, and not a `BatchConfig`
+    field at all). The paths are resolved before the run; the engine never globs
+    during one. `ROLES` is the fixed, ordered role list
     and `DEFAULT_PATTERNS` each role's default name pattern.
     `discover_fitted_inputs(folder, alps_method, patterns)` is the only function
     that globs: it reads names and reports each role found, missing or ambiguous,
     and its `paths` are the mapping a front end passes on.
-    `inspect_fitted_inputs(inputs, alps_method)`, `check_fitted_run` (the refusal
-    before anything is written) and `import_fitted_maps` work from the mapping
-    alone. `run_roles(alps_method, reuses_warp)` is the one home of which roles a
+    `inspect_fitted_inputs(inputs, alps_method)`, `check_fitted_run(config, subject)`
+    (the refusal before anything is written, which the batch route asks for every
+    subject before the first one starts) and `import_fitted_maps` work from the
+    mapping alone. `run_roles(alps_method, reuses_warp)` is the one home of which roles a
     run reads (PRD 0030 decision 3). A `warp` path means the warp is reused. The output directory may not
     be, be inside, or be the parent of any directory holding a fitted input, and
     the import logs every source path.
@@ -318,13 +322,13 @@ The typed protocol a background worker sends to a front end. Produced in `proces
     rows picked by hand win, discovery fills the rest, and clearing a row hands it
     back to discovery. `read_fitted_roles` is the engine's `run_roles` asked with
     the form's ALPS method and whether the warp row holds a file; `fitted_inputs`
-    (what `build_batch_state` puts in the batch config) is those rows' paths.
+    (what `fitted_subjects` puts on the subject) is those rows' paths.
     `visible_fitted_roles` is wider: the maps the ALPS method reads and every
     registration row, so choosing or clearing a warp never adds or removes a row.
     A row shown but not read is drawn greyed out (`NOT_READ`), its path kept but
     never read. The subject list is
     `fitted_subjects(form_state)`: the FA row's directory, named by the ID-depth
-    rule. A **FittedStart** the adapter passes in, like `missing_tools`, carries the
+    rule and carrying the fitted inputs. A **FittedStart** the adapter passes in, like `missing_tools`, carries the
     engine's inspection of those fitted inputs and its output-refusal answer. Each
     missing or ambiguous role and each failed header check is its own Blocker
     targeting Data Input; conditions of stages that will not run (readout, reverse
