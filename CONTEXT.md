@@ -47,7 +47,8 @@ The engine has two, and neither is a client of the other.
   placement. Its stages are registration (skipped when the fitted inputs include a
   warp), ROI placement and ALPS calculation; denoising, Gibbs ringing removal,
   preprocessing and DTI fitting never run. It is still a run: same batch route, same
-  results on disk. Where a run starts is part of the protocol. One subject at a time.
+  results on disk. Where a run starts is part of the protocol. It may take many
+  subjects, one per fitted-maps folder, each carrying its own fitted inputs.
   _Avoid_: ROI-only mode ("mode" already means placement mode and synB0 mode);
   confusing it with reanalysis, which re-places ROIs in place over an output
   directory a run already produced.
@@ -59,9 +60,22 @@ The engine has two, and neither is a client of the other.
   under the pipeline's own names, and no source directory is ever written to. The
   paths are run placement, not protocol.
   _Avoid_: preprocessed folder (preprocessing is an earlier stage than fitting).
-- **Fitted-maps folder** — an optional folder that discovery searches to fill in the
-  fitted inputs by their name patterns. A convenience for users whose files sit
-  together; not itself the input.
+- **Fitted-maps folder** — one subject's folder of fitted inputs, searched by the name
+  patterns. Optional for a single subject, whose files may instead be **picked by
+  hand** from anywhere; with two or more subjects every subject is a fitted-maps
+  folder and nothing is picked by hand.
+- **Folder layout** — the assumption that every fitted-maps folder in a run names its
+  files the same way, so one set of name patterns finds every role in every folder.
+  All or nothing: a folder either fits the layout or has an issue; it is never
+  adjusted on its own.
+  _Avoid_: template subject (no folder is privileged; the patterns are the layout).
+- **Folder issue** — a fitted-maps folder in which a role the run reads is missing,
+  ambiguous (its pattern matches more than one file) or fails the header check. A run
+  does not start while any folder in it has an issue; the folder is fixed on disk or
+  removed from the run.
+- **Warp reuse** — the one choice, for the whole run, of whether each subject's
+  registration warp is read from its fitted inputs (registration skipped, and a
+  missing warp is a folder issue) or made by registration for every subject.
 - **Name pattern** — the glob that discovery matches, relative to the fitted-maps
   folder, to find one role's file: `*_FA.nii.gz` by default, `*_fractional.nii.gz` or
   `dti_FA.nii.gz` for data named another way. Describes how the user's data is named,
