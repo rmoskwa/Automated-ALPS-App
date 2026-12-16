@@ -5,7 +5,7 @@ The protocol file: a portable, shareable serialization of *what the analysis is*
 analysis is -- where the run starts, which stages run, the acquisition
 parameters, the eight per-stage tool-option dicts, the ROI geometry, the ALPS
 method, which outputs to keep. It is portable, shareable, citable. **Run placement** is where this particular
-invocation lands -- ``output_dir``, staging, the fitted-maps folder of an
+invocation lands -- ``output_dir``, staging, the fitted inputs of an
 ROI-only run -- and is machine-specific.
 
 This module serializes the first set only. That is what lets a
@@ -94,7 +94,7 @@ PROTOCOL_FIELDS = frozenset(
 )
 
 #: Where *this invocation* lands. Omitted on write, ignored on read.
-RUN_FIELDS = frozenset({"output_dir", "staging_enabled", "staging_dir", "fitted_dir"})
+RUN_FIELDS = frozenset({"output_dir", "staging_enabled", "staging_dir", "fitted_inputs"})
 
 # The nested dataclasses a reader must rebuild explicitly: `asdict` flattens them
 # to plain dicts on the way out, and `BatchConfig(**data)` would otherwise leave

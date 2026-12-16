@@ -16,13 +16,13 @@ frozen dataclasses. The symmetry with them is at the *seam* level (toolkit-free
 presentation logic the adapter delegates to), not the *shape* level: the form
 lives in the widgets, so the model is a snapshot-at-decision-time, not a second
 source of truth. It imports only ``processing`` types, ``processing.validators``,
-``processing.constants``, ``processing.results_layout``, the plain-data result of
-``processing.fitted_maps`` inspection, the toolkit-free ``gui.config`` constants and
+``processing.constants``, ``processing.results_layout``, the roles and plain-data
+results of ``processing.fitted_maps``, the toolkit-free ``gui.config`` constants and
 ``dataclasses`` — never ``tkinter`` or ``PySide6``.
 """
 
 import os
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ..processing.constants import (
@@ -43,8 +43,21 @@ from ..processing.discovery import (
     subject_id_from_path,
     subjects_missing_reverse_pe,
 )
-from ..processing.fitted_maps import AMBIGUOUS, FOUND, MISSING, FittedFile, FittedMapsInspection
-from ..processing.results_layout import DEFAULT_SPHERE_RADIUS
+from ..processing.fitted_maps import (
+    AMBIGUOUS,
+    BRAIN_MASK,
+    DEFAULT_PATTERNS,
+    FOUND,
+    MISSING,
+    OPTIONAL_ROLES,
+    ROLES,
+    WARP,
+    FittedDiscovery,
+    FittedInputsInspection,
+    map_roles,
+    run_roles,
+)
+from ..processing.results_layout import DEFAULT_SPHERE_RADIUS, METHOD_BOTH
 from ..processing.state import BatchConfig, BatchState, OutputConfig
 from ..processing.validators import is_readout_valid, resolve_readout_time
 from . import config
@@ -157,19 +170,138 @@ class Blocker:
 
 
 @dataclass(frozen=True)
+class FittedRow:
+    """
+    One fitted-input row of Data Input: a role and the file chosen for it.
+
+    ``picked`` records where ``path`` came from: True when the user picked the
+    file by hand, False when discovery filled it from the fitted-maps folder
+    (or nothing has). ``matches`` is every file the last discovery found for
+    the role when that was more than one; the path is then empty, because an
+    ambiguous role is never settled by taking the first match.
+    """
+
+    role: str
+    path: str = ""
+    picked: bool = False
+    matches: tuple[str, ...] = ()
+
+
+#: The rows of an untouched form: one per role, in ``ROLES`` order, all empty.
+EMPTY_FITTED_ROWS: tuple[FittedRow, ...] = tuple(FittedRow(role) for role in ROLES)
+
+
+def _with_row(rows: tuple[FittedRow, ...], new: FittedRow) -> tuple[FittedRow, ...]:
+    return tuple(new if row.role == new.role else row for row in rows)
+
+
+def pick_fitted_file(rows: tuple[FittedRow, ...], role: str, path: str) -> tuple[FittedRow, ...]:
+    """``rows`` with ``role`` set to a file the user picked by hand."""
+    return _with_row(rows, FittedRow(role, path, picked=True))
+
+
+def clear_fitted_row(rows: tuple[FittedRow, ...], role: str) -> tuple[FittedRow, ...]:
+    """``rows`` with ``role`` emptied, so the next discovery may fill it again."""
+    return _with_row(rows, FittedRow(role))
+
+
+def merge_discovery(
+    rows: tuple[FittedRow, ...],
+    discovery: FittedDiscovery | None,
+    roles: Collection[str] | None = None,
+) -> tuple[FittedRow, ...]:
+    """
+    ``rows`` after discovery searched the fitted-maps folder (PRD 0030 decision 9).
+
+    Rows picked by hand win: they are returned unchanged. Every other row takes
+    what ``discovery`` reports for its role: the path when found, nothing when
+    missing, and nothing plus the matches when ambiguous. A role ``discovery``
+    did not look for keeps its row. ``None`` means there is no folder to
+    search, which empties every row not picked by hand.
+
+    ``roles`` narrows the merge to those roles, every other row kept as it is:
+    an edit to one role's name pattern is a new search for that role alone.
+    """
+    looked_for = {item.role: item for item in discovery.files} if discovery else {}
+
+    def merged(row: FittedRow) -> FittedRow:
+        if row.picked or (roles is not None and row.role not in roles):
+            return row
+        if discovery is None:
+            return FittedRow(row.role)
+        item = looked_for.get(row.role)
+        if item is None:
+            return row
+        matches = item.matches if item.status == AMBIGUOUS else ()
+        return FittedRow(row.role, item.path or "", matches=matches)
+
+    return tuple(merged(row) for row in rows)
+
+
+def with_fitted_pattern(patterns: Mapping[str, str], role: str, text: str) -> dict[str, str]:
+    """
+    ``patterns`` with ``role``'s name pattern set to what the user typed.
+
+    A blanked field goes back to the role's default: an empty glob would match
+    the fitted-maps folder itself.
+    """
+    return {**patterns, role: text.strip() or DEFAULT_PATTERNS[role]}
+
+
+def changed_pattern_roles(before: Mapping[str, str], after: Mapping[str, str]) -> tuple[str, ...]:
+    """
+    The roles whose name pattern differs between ``before`` and ``after``, in order.
+
+    These are the roles discovery searches for again (``merge_discovery``'s
+    ``roles``): one for an edit, each customised one for a reset.
+    """
+    return tuple(role for role in ROLES if before[role] != after[role])
+
+
+def custom_fitted_patterns(patterns: Mapping[str, str]) -> dict[str, str]:
+    """
+    The name patterns worth remembering: those that differ from their default.
+
+    A default is never stored, so a role the user has not customised follows
+    the engine's default if that ever changes.
+    """
+    return {
+        role: patterns[role]
+        for role in ROLES
+        if patterns.get(role, DEFAULT_PATTERNS[role]) != DEFAULT_PATTERNS[role]
+    }
+
+
+def remembered_fitted_patterns(saved: Mapping[str, object]) -> dict[str, str]:
+    """
+    The name patterns a launch starts with: the defaults, overlaid with ``saved``.
+
+    ``saved`` is whatever the settings store handed back, so anything in it
+    that is not a non-blank pattern for a known role is ignored.
+    """
+    patterns = dict(DEFAULT_PATTERNS)
+    for role in ROLES:
+        value = saved.get(role)
+        if isinstance(value, str) and value.strip():
+            patterns[role] = value.strip()
+    return patterns
+
+
+@dataclass(frozen=True)
 class FittedStart:
     """
-    The engine's answers about the fitted-maps folder of an ROI-only run.
+    The engine's answers about the fitted inputs of an ROI-only run.
 
     Like ``missing_tools`` these are passed *in*: both read the filesystem, so
     the adapter asks the engine and this module stays pure. ``inspection`` is
-    :func:`~dti_alps.processing.fitted_maps.inspect_fitted_maps` for the form's
-    folder and ALPS method; ``output_refused`` is
-    :func:`~dti_alps.processing.fitted_maps.output_enters_fitted_folder` for its
-    output folder.
+    :func:`~dti_alps.processing.fitted_maps.inspect_fitted_inputs` for
+    :func:`fitted_inputs`, and ``output_refused`` says whether
+    :func:`~dti_alps.processing.fitted_maps.output_enters_fitted_inputs` named
+    a directory for the form's output folder. The default is "nothing wrong
+    found", as an empty ``missing_tools`` is.
     """
 
-    inspection: FittedMapsInspection
+    inspection: FittedInputsInspection = field(default_factory=FittedInputsInspection)
     output_refused: bool = False
 
 
@@ -212,11 +344,17 @@ class FormState:
     staging_enabled: bool = False
     staging_dir_raw: str = ""
     # Where the run starts (PRD 0028). On the fitted start point the run is
-    # ROI-only: its one subject is ``fitted_dir_raw``, named by ``id_depth``, and
-    # every early-stage field above is inert (kept, written to the protocol,
-    # never a Run blocker).
+    # ROI-only: its input is ``fitted_rows`` (one per role, PRD 0030), its one
+    # subject is the FA row's folder named by ``id_depth``, and every
+    # early-stage field above is inert (kept, written to the protocol, never a
+    # Run blocker). ``fitted_dir_raw`` is the fitted-maps folder discovery last
+    # searched to fill the rows; the run does not read it.
     start_from: str = START_FROM_RAW
     fitted_dir_raw: str = ""
+    fitted_rows: tuple[FittedRow, ...] = EMPTY_FITTED_ROWS
+    # Each role's name pattern (PRD 0030 decision 2), the glob discovery looks
+    # for it under. A user preference: never part of the run or the protocol.
+    fitted_patterns: Mapping[str, str] = field(default_factory=lambda: dict(DEFAULT_PATTERNS))
     id_depth: int = DEFAULT_ID_DEPTH
     # The ROI shapes list, in insertion order — the order the run processes.
     roi_shapes: tuple[RoiShape, ...] = DEFAULT_ROI_SHAPES
@@ -285,19 +423,67 @@ def is_fitted(form_state: FormState) -> bool:
     return form_state.start_from == START_FROM_FITTED
 
 
+def _fitted_row(form_state: FormState, role: str) -> FittedRow:
+    return next(row for row in form_state.fitted_rows if row.role == role)
+
+
+def read_fitted_roles(form_state: FormState) -> tuple[str, ...]:
+    """
+    The roles the run reads, in order.
+
+    The engine's rule (:func:`~dti_alps.processing.fitted_maps.run_roles`),
+    asked with the form's ALPS method and whether the warp row holds a file.
+    While the warp row is ambiguous it is not known which way registration
+    goes, so neither the brain mask nor the preprocessed rows are asked for
+    until the warp is settled.
+    """
+    warp = _fitted_row(form_state, WARP)
+    if warp.matches and not warp.path:
+        return (*map_roles(form_state.alps_method), WARP)
+    return run_roles(form_state.alps_method, bool(warp.path))
+
+
+def visible_fitted_roles(form_state: FormState) -> tuple[str, ...]:
+    """
+    The roles whose rows Data Input shows, in order.
+
+    The maps the form's ALPS method reads, then every registration row: the
+    warp, the brain mask and the preprocessed DWI and gradients. The
+    registration rows stay put whichever way the warp row goes, so choosing or
+    clearing a warp never adds or removes a row; the ones the run does not
+    read (:func:`read_fitted_roles`) are drawn as :data:`NOT_READ`.
+    """
+    maps = map_roles(form_state.alps_method)
+    every_map = map_roles(METHOD_BOTH)
+    return tuple(role for role in ROLES if role in maps or role not in every_map)
+
+
+def fitted_inputs(form_state: FormState) -> dict[str, str]:
+    """
+    The fitted inputs the run would take: role -> path, from the rows it reads.
+
+    A row the run does not read keeps its path for the session but is not the
+    run's input, so its directory is not held against the output folder either.
+    """
+    paths = {role: _fitted_row(form_state, role).path for role in read_fitted_roles(form_state)}
+    return {role: path for role, path in paths.items() if path}
+
+
 def fitted_subjects(form_state: FormState) -> list[SubjectFiles]:
     """
-    The subject list of an ROI-only run: the fitted-maps folder, or nothing.
+    The subject list of an ROI-only run: the FA row's folder, or nothing.
 
     The twin of the discovered subject list on the raw start point, so the
     adapter hands one list to every function here whichever start point is
-    chosen. The subject carries no DWI -- its inputs are the folder's maps, which
-    the engine's fitted-maps inspection answers for -- and its id comes from the
-    folder path through the same ID-depth rule discovery uses.
+    chosen. The subject carries no DWI -- its inputs are the fitted inputs, which
+    the engine's inspection answers for -- and its id comes from the directory
+    the FA file is in, through the same ID-depth rule discovery uses (PRD 0030
+    decision 8).
     """
-    folder = form_state.fitted_dir_raw
-    if not folder:
+    fa_path = _fitted_row(form_state, "FA").path
+    if not fa_path:
         return []
+    folder = os.path.dirname(fa_path)
     return [
         SubjectFiles(
             folder_path=folder, subject_id=subject_id_from_path(folder, form_state.id_depth)
@@ -318,79 +504,113 @@ def hidden_pages(form_state: FormState) -> frozenset[str]:
     return config.STANDARD_ONLY_PAGES if form_state.use_synb0 else config.SYNB0_ONLY_PAGES
 
 
-# The checklist statuses the engine's inspection has no word for: a failed
-# header check, and a line of information that is neither good nor bad.
+# The row statuses the engine's discovery has no word for: a failed header
+# check, a row that is empty without holding the run up, and a row that is
+# shown but that the run does not read.
 CHECK_PROBLEM = "problem"
 CHECK_NOTE = "note"
+NOT_READ = "not_read"
+
+#: What each role's row is called on Data Input and in the readiness strip.
+ROLE_LABELS: dict[str, str] = {
+    "FA": "FA map",
+    "tensor": "Tensor",
+    "V1": "V1 map",
+    "L2": "L2 map",
+    "L3": "L3 map",
+    "V2": "V2 map",
+    "V3": "V3 map",
+    WARP: "Registration warp",
+    BRAIN_MASK: "Brain mask",
+    "dwi_preproc": "Preprocessed DWI",
+    "bvecs_preproc": "Preprocessed bvecs",
+    "bvals_preproc": "Preprocessed bvals",
+}
 
 
 @dataclass(frozen=True)
-class ChecklistRow:
+class FittedRowView:
     """
-    One line of the fitted-maps folder checklist on Data Input.
+    One visible fitted-input row of Data Input, ready to draw.
 
     ``status`` is the engine's ``FOUND``, ``MISSING`` or ``AMBIGUOUS``, or
-    :data:`CHECK_PROBLEM` or :data:`CHECK_NOTE`. The adapter picks the marker
-    and colour from it; the wording is here.
+    :data:`CHECK_PROBLEM`, :data:`CHECK_NOTE` or :data:`NOT_READ`. The adapter
+    picks the marker and colour from it, and greys a ``NOT_READ`` row out; the
+    wording (``label``, ``detail``) is here.
     """
 
-    text: str
+    role: str
+    label: str
+    path: str
     status: str
+    detail: str = ""
 
 
-def _match_names(item: FittedFile) -> str:
-    """The file names an ambiguous suffix matched, for display."""
-    return ", ".join(os.path.basename(m) for m in item.matches)
+def _match_names(row: FittedRow) -> str:
+    """The file names an ambiguous name pattern matched, for display."""
+    return ", ".join(os.path.basename(m) for m in row.matches)
 
 
-def _checklist_file(item: FittedFile) -> ChecklistRow:
-    if item.status == FOUND and item.path is not None:
-        return ChecklistRow(f"{item.suffix}: {os.path.basename(item.path)}", FOUND)
-    if item.status == AMBIGUOUS:
-        return ChecklistRow(f"{item.suffix}: more than one match ({_match_names(item)})", AMBIGUOUS)
-    return ChecklistRow(f"{item.suffix}: missing ({item.pattern})", MISSING)
+def _not_read_reason(form_state: FormState, role: str) -> str:
+    """Why the run does not read ``role``'s row, in the row's own words."""
+    warp = _fitted_row(form_state, WARP)
+    if warp.matches and not warp.path:
+        return "waiting on the warp"
+    if role == BRAIN_MASK:
+        return "not used without a warp"
+    return "not needed with a warp"
 
 
-def fitted_checklist(fitted: FittedStart | None) -> list[ChecklistRow]:
+def fitted_row_views(
+    form_state: FormState, fitted: FittedStart | None = None
+) -> list[FittedRowView]:
     """
-    What the chosen fitted-maps folder holds for the run, as display rows.
+    The fitted-input rows Data Input shows, in order, each with its status.
 
-    Every map the ALPS method requires, found or not; then registration: either
-    the warp being reused (with how to force a fresh registration), or the
-    preprocessed DWI and gradients the run requires to register; then each
-    failed header check. Empty until a folder is chosen.
+    A row the run does not read is :data:`NOT_READ`, saying why, whatever it
+    holds. Of the others, a row with a file is ``FOUND`` (saying so when it was
+    picked by hand), or :data:`CHECK_PROBLEM` with every failed header check of
+    that file. An empty row is ``AMBIGUOUS`` with its matches, ``MISSING`` when
+    the run requires it, or a :data:`CHECK_NOTE` when the run goes ahead
+    without it.
     """
-    if fitted is None:
-        return []
-    inspection = fitted.inspection
-    rows = [_checklist_file(item) for item in inspection.files]
-    warp = inspection.warp
-    if warp.status == FOUND and warp.path is not None:
-        rows.append(
-            ChecklistRow(
-                f"Registration: reusing existing warp ({os.path.basename(warp.path)})", FOUND
+    fitted = fitted or FittedStart()
+    searched = bool(form_state.fitted_dir_raw)
+    read = read_fitted_roles(form_state)
+
+    def view(role: str) -> FittedRowView:
+        row = _fitted_row(form_state, role)
+        problems = [p.message for p in fitted.inspection.header_problems if p.path == row.path]
+        if role not in read:
+            status, detail = NOT_READ, _not_read_reason(form_state, role)
+        elif row.path and problems:
+            status, detail = CHECK_PROBLEM, "; ".join(problems)
+        elif row.path:
+            status, detail = FOUND, "picked by hand" if row.picked else ""
+        elif row.matches and role == BRAIN_MASK:
+            # Does not hold the run up, so it is a note, not a to-do.
+            status = CHECK_NOTE
+            detail = f"optional: more than one match ({_match_names(row)}), so none is used"
+        elif row.matches:
+            status = AMBIGUOUS
+            detail = (
+                f"more than one match ({_match_names(row)}): "
+                "narrow the name pattern or pick one by hand"
             )
-        )
-        rows.append(
-            ChecklistRow(
-                "To force a fresh registration, remove the folder's registration subfolder.",
-                CHECK_NOTE,
+        elif role == WARP:
+            status, detail = CHECK_NOTE, "none chosen: registration will run"
+        elif role in OPTIONAL_ROLES:
+            status, detail = CHECK_NOTE, "optional"
+        elif searched:
+            status, detail = (
+                MISSING,
+                f"no {form_state.fitted_patterns[role]} in the folder",
             )
-        )
-    elif warp.status == AMBIGUOUS:
-        rows.append(
-            ChecklistRow(f"Registration: more than one warp ({_match_names(warp)})", AMBIGUOUS)
-        )
-    else:
-        rows.append(
-            ChecklistRow(
-                "Registration: no warp in the folder, so registration will run. It requires:",
-                CHECK_NOTE,
-            )
-        )
-        rows += [_checklist_file(item) for item in inspection.registration_inputs]
-    rows += [ChecklistRow(problem.message, CHECK_PROBLEM) for problem in inspection.header_problems]
-    return rows
+        else:
+            status, detail = MISSING, "no file chosen"
+        return FittedRowView(role, ROLE_LABELS[role], row.path, status, detail)
+
+    return [view(role) for role in visible_fitted_roles(form_state)]
 
 
 def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> BatchState:
@@ -405,10 +625,10 @@ def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> Ba
 
     On the fitted start point the protocol fields are written exactly as on the
     raw one (early-stage values are inert but still hashed); only run placement
-    differs: the fitted-maps folder is carried, and staging is off because an
-    ROI-only run has no raw inputs to stage.
+    differs: the fitted inputs (:func:`fitted_inputs`) are carried, and staging
+    is off because an ROI-only run has no raw inputs to stage.
     """
-    fitted = is_fitted(form_state)
+    from_fitted = is_fitted(form_state)
     readout_time = resolve_readout_time(
         form_state.readout_auto,
         form_state.readout_raw,
@@ -446,28 +666,26 @@ def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> Ba
         ),
         output_dir=form_state.output_dir,
         output_config=collect_output_config(form_state.output_flags),
-        staging_enabled=form_state.staging_enabled and not fitted,
+        staging_enabled=form_state.staging_enabled and not from_fitted,
         staging_dir=form_state.staging_dir_raw or None,
         start_from=form_state.start_from,
-        fitted_dir=(form_state.fitted_dir_raw or None) if fitted else None,
+        fitted_inputs=fitted_inputs(form_state) if from_fitted else {},
     )
 
     return BatchState(config=batch_config, subjects=list(subjects))
 
 
-def preflight_query(
-    form_state: FormState, fitted: FittedStart | None = None
-) -> tuple[bool, str, bool]:
+def preflight_query(form_state: FormState) -> tuple[bool, str, bool]:
     """
     The arguments for the engine's ``preflight``: route, start point, warp reuse.
 
     An ROI-only run never takes the synB0 route, and needs ``dwi2mask`` unless
-    the folder brings a warp. Until a folder is chosen the warp is assumed
-    absent, so the strip never under-reports what the run may need.
+    the warp row holds a file. Until it does the warp is assumed absent, so the
+    strip never under-reports what the run may need.
     """
     if not is_fitted(form_state):
         return (form_state.use_synb0, START_FROM_RAW, False)
-    return (False, START_FROM_FITTED, fitted is not None and fitted.inspection.reuses_warp)
+    return (False, START_FROM_FITTED, WARP in fitted_inputs(form_state))
 
 
 def _ready_text(subject_count: int, roi_only: bool) -> str:
@@ -504,9 +722,11 @@ def compute_readiness(
     ``has_roi_shapes`` is the eighth: the ROI shapes list is not empty. There is
     no default-shape fallback (PRD 0025), so an emptied list blocks Run.
 
-    On the fitted start point (PRD 0028) the subject conditions are answered by
-    ``fitted``: ``has_subjects`` is "a fitted-maps folder is chosen" and
-    ``all_subjects_valid`` is "its inspection passed". ``subjects`` is not read:
+    On the fitted start point (PRD 0028, PRD 0030) the subject conditions are
+    answered by the fitted-input rows and ``fitted`` (see :class:`FittedStart`):
+    ``has_subjects`` is "the FA row holds a file", which is what names the
+    subject, and ``all_subjects_valid`` is "no row holds the run up", exactly
+    the rows :func:`compute_blockers` lists. ``subjects`` is not read:
     raw subjects left in the hidden list are not the run's input. The readout,
     reverse-PE and synB0 conditions belong to stages that will not run and always
     hold; ``output_dir_allowed`` is the one condition only this start point has.
@@ -516,10 +736,11 @@ def compute_readiness(
     has_roi_shapes = len(form_state.roi_shapes) > 0
 
     if is_fitted(form_state):
-        has_subjects = fitted is not None
-        all_subjects_valid = fitted is not None and fitted.inspection.ok
+        fitted = fitted or FittedStart()
+        has_subjects = bool(fitted_subjects(form_state))
+        all_subjects_valid = not _fitted_input_blockers(form_state, fitted)
         readout_valid = synb0_dir_valid = reverse_pe_available = True
-        output_dir_allowed = not (fitted is not None and fitted.output_refused)
+        output_dir_allowed = not fitted.output_refused
         subject_count = 1
     else:
         has_subjects = len(subjects) > 0
@@ -559,28 +780,31 @@ def compute_readiness(
     )
 
 
-def _fitted_file_blockers(inspection: FittedMapsInspection) -> list[Blocker]:
-    """One Data Input row per file or header that rules the fitted-maps folder out."""
+def _fitted_input_blockers(form_state: FormState, fitted: FittedStart) -> list[Blocker]:
+    """
+    The Data Input rows of the fitted inputs that hold the run up.
 
-    def row(item: FittedFile, note: str = "") -> list[Blocker]:
-        if item.status == MISSING:
-            text = f"Fitted-maps folder is missing {item.pattern}{note}"
-        elif item.status == AMBIGUOUS:
-            text = f"Fitted-maps folder has more than one {item.pattern}: {_match_names(item)}"
-        else:
-            return []
-        return [Blocker(text, NAV_DATA_INPUT)]
-
+    Every required role with no file collapses to the one row "Missing fitted
+    inputs", like "No subjects added": the table on the page says which. Named
+    on their own are any role but the brain mask whose name pattern matched
+    more than one (a warp is never guessed at, and never assumed absent while
+    there are two), and each failed header check.
+    """
+    rows = [_fitted_row(form_state, role) for role in read_fitted_roles(form_state)]
     blockers: list[Blocker] = []
-    for item in inspection.files:
-        blockers += row(item)
-    # A missing warp is not a blocker: the run registers instead, from the
-    # files in registration_inputs. More than one warp is.
-    if inspection.warp.status == AMBIGUOUS:
-        blockers += row(inspection.warp)
-    for item in inspection.registration_inputs:
-        blockers += row(item, " (needed to register: the folder has no warp to reuse)")
-    blockers += [Blocker(p.message, NAV_DATA_INPUT) for p in inspection.header_problems]
+    missing = False
+    for row in rows:
+        if row.path:
+            continue
+        if row.matches and row.role != BRAIN_MASK:
+            label = ROLE_LABELS[row.role]
+            text = f"{label}: more than one match ({_match_names(row)}); pick one by hand"
+            blockers.append(Blocker(text, NAV_DATA_INPUT))
+        elif row.role not in OPTIONAL_ROLES:
+            missing = True
+    if missing:
+        blockers.insert(0, Blocker("Missing fitted inputs", NAV_DATA_INPUT))
+    blockers += [Blocker(p.message, NAV_DATA_INPUT) for p in fitted.inspection.header_problems]
     return blockers
 
 
@@ -611,24 +835,23 @@ def compute_blockers(
     however many commands are absent — an uninstalled FSL would otherwise fill
     the strip with eight identical-looking lines.
 
-    On the fitted start point (PRD 0028) the Data Input rows are instead one per
-    missing or ambiguous file and per failed header check of the fitted-maps
-    folder (``fitted``, see :func:`compute_readiness`), then the output folder;
-    the rows for stages that will not run are never emitted.
+    On the fitted start point (PRD 0028, PRD 0030) the Data Input rows are
+    instead one per fitted-input role that is missing or ambiguous and per
+    failed header check (``fitted``, see :func:`compute_readiness`), then the
+    output folder; the rows for stages that will not run are never emitted.
     """
     blockers: list[Blocker] = []
 
     if is_fitted(form_state):
-        if fitted is None:
-            blockers.append(Blocker("Fitted-maps folder not chosen", NAV_DATA_INPUT))
-        else:
-            blockers += _fitted_file_blockers(fitted.inspection)
+        fitted = fitted or FittedStart()
+        blockers += _fitted_input_blockers(form_state, fitted)
         if not form_state.output_dir:
             blockers.append(Blocker("Output folder not set", NAV_DATA_INPUT))
-        elif fitted is not None and fitted.output_refused:
+        elif fitted.output_refused:
             blockers.append(
                 Blocker(
-                    "Output folder is the fitted-maps folder or its parent: choose one elsewhere",
+                    "Output folder would put results into a folder holding fitted inputs: "
+                    "choose one elsewhere",
                     NAV_DATA_INPUT,
                 )
             )

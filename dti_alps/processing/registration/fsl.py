@@ -160,7 +160,7 @@ class FSLRegistration:
             )
 
         # The series the brain mask is built from: this run's preprocessing
-        # outputs, or an ROI-only run's fitted-maps folder, read in place.
+        # outputs, or an ROI-only run's fitted inputs, read in place.
         series = state.brain_mask_inputs()
         bvecs_preproc, bvals_preproc = series.bvecs, series.bvals
 

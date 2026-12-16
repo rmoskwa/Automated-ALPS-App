@@ -29,7 +29,7 @@ import numpy as np
 import pytest
 
 import dti_alps
-from dti_alps.processing.fitted_maps import import_fitted_maps
+from dti_alps.processing.fitted_maps import discover_fitted_inputs, import_fitted_maps
 from dti_alps.processing.messages import Log, WorkerMessage
 from dti_alps.processing.pipeline import PipelineRunner, PipelineState
 from tests.conftest import UPDATE_COMMAND_SNAPSHOTS
@@ -260,7 +260,8 @@ def roi_only_registering(workspace: Path) -> StageDriver:
     (fitted / "scan7_bvecs_preproc").write_text(BVECS)
     (fitted / "scan7_bvals_preproc").write_text(BVALS)
 
-    run = StageDriver(workspace, start_from="fitted", fitted_dir=str(fitted))
+    inputs = discover_fitted_inputs(str(fitted), "Both").paths
+    run = StageDriver(workspace, start_from="fitted", fitted_inputs=inputs)
     # The import is not a stage and issues nothing, but it is what points
     # registration at the folder's preprocessed DWI.
     inspection = import_fitted_maps(run.state, run.logs.append)

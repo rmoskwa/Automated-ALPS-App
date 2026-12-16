@@ -23,6 +23,7 @@ import os
 import queue
 import threading
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -65,12 +67,16 @@ from ..processing.discovery import (
 )
 from ..processing.fitted_maps import (
     AMBIGUOUS,
+    DEFAULT_PATTERNS,
     FOUND,
     MISSING,
+    ROLES,
     FittedMapsError,
     check_fitted_run,
-    inspect_fitted_maps,
-    output_enters_fitted_folder,
+    discover_fitted_inputs,
+    inspect_fitted_inputs,
+    map_roles,
+    output_enters_fitted_inputs,
 )
 from ..processing.messages import Log
 from ..processing.pipeline import (
@@ -85,6 +91,7 @@ from ..processing.report_worker import (
     ReportProgress,
     ReportWorker,
 )
+from ..processing.results_layout import METHOD_BOTH
 from ..processing.run_log import LogFileSink, format_log_line
 from ..processing.validators import validate_runnable, validate_synb0_output_dir
 from . import config
@@ -92,27 +99,38 @@ from .form_model import (
     CHECK_NOTE,
     CHECK_PROBLEM,
     DEFAULT_ROI_SHAPES,
+    EMPTY_FITTED_ROWS,
     NAV_DATA_INPUT,
     NAV_NONE,
     NAV_ROI,
     NAV_SYNB0,
+    NOT_READ,
     ROI_EDITOR_START_SIZES,
+    ROLE_LABELS,
     Blocker,
+    FittedRow,
     FittedStart,
     FormState,
     OptionState,
     Readiness,
     RoiShape,
     build_batch_state,
+    changed_pattern_roles,
+    clear_fitted_row,
     collect_output_config,
     compute_blockers,
     compute_readiness,
-    fitted_checklist,
+    fitted_inputs,
+    fitted_row_views,
     fitted_subjects,
     hidden_pages,
     is_fitted,
+    merge_discovery,
+    pick_fitted_file,
     preflight_query,
+    with_fitted_pattern,
 )
+from .pattern_settings import load_fitted_patterns, open_settings, save_fitted_patterns
 from .report_model import (
     FolderScan,
     QualityReportModel,
@@ -158,16 +176,55 @@ _START_FROM_DEFAULT_LABEL = next(
     label for label, value in config.START_FROM_LABELS.items() if value == config.START_FROM_RAW
 )
 
-# Fitted-maps checklist row status -> (marker, colour). The wording and the
-# status come from ``form_model.fitted_checklist``; a row that blocks Run takes
-# the strip's to-do amber, since each one is also a to-do row there.
-_CHECKLIST_STYLES = {
+# Fitted-input row status -> (marker, colour). The wording and the status come
+# from ``form_model.fitted_row_views``; a row that blocks Run takes the strip's
+# to-do amber, since each one is also a to-do row there.
+_FITTED_ROW_STYLES = {
     FOUND: ("&#10003;", _STRIP_READY_COLOR),
     MISSING: ("&#9675;", _STRIP_TODO_COLOR),
     AMBIGUOUS: ("&#9675;", _STRIP_TODO_COLOR),
     CHECK_PROBLEM: ("&#9675;", _STRIP_TODO_COLOR),
-    CHECK_NOTE: ("&nbsp;&nbsp;", _STRIP_RUNNING_COLOR),
+    CHECK_NOTE: ("", _STRIP_RUNNING_COLOR),
+    NOT_READ: ("", "gray"),
 }
+
+# Where a fitted-input row says its status. An empty row the run reads says why
+# in its own file field, as the placeholder; a row that needs a decision opens
+# a line beneath itself; every other row uses the status column.
+_FITTED_STATUS_IN_FIELD = (MISSING, CHECK_NOTE)
+_FITTED_STATUS_BENEATH = (AMBIGUOUS, CHECK_PROBLEM)
+
+# The fitted-input table's columns. A rule (``_FITTED_COL_RULE``) runs the full
+# height between the two halves of a row: left of it is how the fitted-maps
+# folder is searched, right of it is the file the run reads.
+(
+    _FITTED_COL_LABEL,
+    _FITTED_COL_PATTERN,
+    _FITTED_COL_RULE,
+    _FITTED_COL_FILE,
+    _FITTED_COL_BROWSE,
+    _FITTED_COL_CLEAR,
+    _FITTED_COL_STATUS,
+) = range(7)
+_FITTED_PATTERN_WIDTH = 210
+_FITTED_STATUS_WIDTH = 150
+# One height for every row, whatever its status says.
+_FITTED_ROW_HEIGHT = 26
+
+# The two sections of the fitted-input table: (title, hint, the roles in it).
+_FITTED_MAP_ROLES = map_roles(METHOD_BOTH)
+_FITTED_SECTIONS = (
+    (
+        "Maps",
+        "Tensor in MRtrix component order (D11, D22, D33, D12, D13, D23), not FSL dtifit order.",
+        _FITTED_MAP_ROLES,
+    ),
+    (
+        "Registration",
+        "Without a warp, registration runs from the preprocessed DWI, bvecs and bvals.",
+        tuple(role for role in ROLES if role not in _FITTED_MAP_ROLES),
+    ),
+)
 
 # Console-tree status tag -> foreground colour, mirroring the Tk viewer's
 # ``tag_configure`` map (Decision 8).
@@ -302,6 +359,39 @@ class _SegmentedChoice(QWidget):
         self._buttons[text].setChecked(True)
 
 
+@dataclass(frozen=True)
+class _FittedRowWidgets:
+    """
+    The widgets of one fitted-input row on Data Input.
+
+    ``status`` is the status column's cell and ``detail`` the line beneath the
+    row, hidden unless the row needs a decision.
+    """
+
+    label: QLabel
+    pattern: QLineEdit
+    edit: QLineEdit
+    browse: QPushButton
+    clear: QPushButton
+    status: QLabel
+    detail: QLabel
+
+    @property
+    def row(self) -> tuple[QWidget, ...]:
+        """The row's own line: shown or hidden, and greyed out, together."""
+        return (self.label, self.pattern, self.edit, self.browse, self.clear, self.status)
+
+    @property
+    def inputs(self) -> tuple[QWidget, ...]:
+        """What is greyed out while the run does not read the row."""
+        return (self.label, self.pattern, self.edit, self.browse, self.clear)
+
+
+def _typed_path(text: str) -> str:
+    """A path as the user typed it, made absolute with ``~`` expanded."""
+    return os.path.abspath(os.path.expanduser(text))
+
+
 class DTIALPSApplication(QMainWindow):
     """
     Main application window for DTI-ALPS processing (Qt adapter).
@@ -380,6 +470,18 @@ class DTIALPSApplication(QMainWindow):
         # The ROI shapes list (PRD 0025): the adapter holds the ordered entries
         # and the list widget is redrawn from them, never read back.
         self.roi_shapes: list[RoiShape] = list(DEFAULT_ROI_SHAPES)
+        # The fitted-input rows (PRD 0030): which file each role holds and
+        # whether it was picked by hand. Like the ROI shapes, the adapter holds
+        # them and the row widgets are redrawn from them.
+        self.fitted_rows: tuple[FittedRow, ...] = EMPTY_FITTED_ROWS
+        self.fitted_row_widgets: dict[str, _FittedRowWidgets] = {}
+        # The fitted-maps folder discovery last searched: the folder field's
+        # text only once it has been acted on, never mid-edit.
+        self.fitted_dir_searched = ""
+        # Each role's name pattern (PRD 0030 decision 10): remembered between
+        # launches, so loaded here and saved on every change.
+        self._settings = open_settings()
+        self.fitted_patterns: dict[str, str] = load_fitted_patterns(self._settings)
         # Output-retention checkboxes, populated in region (c-ii).
         self.output_option_checks: dict[str, QWidget] = {}
 
@@ -465,7 +567,9 @@ class DTIALPSApplication(QMainWindow):
             staging_enabled=self._checked("staging_enabled_check", False),
             staging_dir_raw=self._txt("staging_dir_edit", ""),
             start_from=self._start_from(),
-            fitted_dir_raw=self._txt("fitted_dir_edit", ""),
+            fitted_dir_raw=self.fitted_dir_searched,
+            fitted_rows=self.fitted_rows,
+            fitted_patterns=self.fitted_patterns,
             id_depth=self.id_depth_spin.value(),
             roi_shapes=tuple(self.roi_shapes),
             output_flags=output_flags,
@@ -473,29 +577,29 @@ class DTIALPSApplication(QMainWindow):
         )
 
     def _run_subjects(self, form_state: FormState) -> list[SubjectFiles]:
-        """The run's subjects: the discovered list, or the one fitted-maps folder."""
+        """The run's subjects: the discovered list, or the one the FA row names."""
         if is_fitted(form_state):
             return fitted_subjects(form_state)
         return self.subject_files_list
 
     def _fitted_start(self, form_state: FormState) -> FittedStart | None:
         """
-        Ask the engine about the fitted-maps folder; None off the fitted start
-        point or before a folder is chosen.
+        Ask the engine about the fitted inputs; None off the fitted start point.
 
-        Not cached: the folder's contents can change under the app (the user
-        fixes what the checklist reports), and inspection reads only names and
-        headers. Any form change, or the Re-check button, asks again.
+        Not cached: the files can change under the app (the user fixes what a
+        row reports), and inspection reads only headers. Any form change, or
+        the Re-check button, asks again.
         """
-        subjects = fitted_subjects(form_state) if is_fitted(form_state) else []
-        if not subjects:
+        if not is_fitted(form_state):
             return None
-        folder = form_state.fitted_dir_raw
+        inputs = fitted_inputs(form_state)
+        subjects = fitted_subjects(form_state)
         return FittedStart(
-            inspection=inspect_fitted_maps(folder, form_state.alps_method),
-            output_refused=output_enters_fitted_folder(
-                form_state.output_dir, folder, subjects[0].subject_id
-            ),
+            inspection=inspect_fitted_inputs(inputs, form_state.alps_method),
+            output_refused=output_enters_fitted_inputs(
+                form_state.output_dir, inputs, subjects[0].subject_id if subjects else ""
+            )
+            is not None,
         )
 
     def _missing_tools(self, query: tuple[bool, str, bool]) -> tuple[str, ...]:
@@ -524,7 +628,7 @@ class DTIALPSApplication(QMainWindow):
         # Preflight gates Run the same way it gates ``dti-alps run`` (exit 3):
         # without it a missing fnirt only surfaces as a stage-7 failure, hours
         # into a batch.
-        missing_tools = self._missing_tools(preflight_query(form_state, fitted))
+        missing_tools = self._missing_tools(preflight_query(form_state))
         readiness = compute_readiness(form_state, subjects, missing_tools, fitted)
         blockers = compute_blockers(form_state, subjects, missing_tools, fitted)
         # While a run is in flight, Run stays disabled regardless of readiness.
@@ -981,33 +1085,31 @@ class DTIALPSApplication(QMainWindow):
         self._register_page("data", page)
 
     def _build_fitted_group(self) -> QGroupBox:
-        """The fitted start point's input: one folder field and its checklist."""
-        group = QGroupBox("Fitted-Maps Folder")
+        """The fitted start point's input: a folder field, then one row per role."""
+        group = QGroupBox("Fitted Inputs")
         box = QVBoxLayout(group)
 
         instructions = QLabel(
-            "Choose one subject's folder of DTI-fitting output. Files are found by the "
-            "end of their name: *_FA.nii.gz, *_tensor.nii.gz and *_V1.nii.gz, plus "
-            "*_L2, *_L3, *_V2 and *_V3 (.nii.gz) when the ALPS method is ALPS-PAS or "
-            "Both. The tensor must be in MRtrix component order (D11, D22, D33, D12, "
-            "D13, D23); FSL dtifit order is not read. Registration reuses "
-            "registration/*_jhu2subject_warp_coef.nii.gz when the folder has one; "
-            "otherwise it runs, and needs *_dwi_preproc.nii.gz, *_bvecs_preproc and "
-            "*_bvals_preproc. The folder is only read: results go to the output directory."
+            "Choose one subject's folder of DTI-fitting output, and each row below takes "
+            "the file that matches its name pattern. Edit a pattern when your files are "
+            "named another way, or pick any file by hand. Every file is only read; results "
+            "go to the output directory."
         )
         instructions.setWordWrap(True)
         box.addWidget(instructions)
 
         row = QHBoxLayout()
+        row.addWidget(QLabel("Fitted-maps folder:"))
         self.fitted_dir_edit = QLineEdit()
-        self.fitted_dir_edit.textChanged.connect(self._update_run_button_state)
+        self.fitted_dir_edit.setPlaceholderText("Optional: fills every row not picked by hand")
+        self.fitted_dir_edit.editingFinished.connect(self._discover_fitted_rows)
         row.addWidget(self.fitted_dir_edit, stretch=1)
         browse = QPushButton("Browse...")
         browse.clicked.connect(self._browse_fitted_dir)
         row.addWidget(browse)
         recheck = QPushButton("Re-check")
-        recheck.setToolTip("Look at the folder again after changing its contents.")
-        recheck.clicked.connect(self._update_run_button_state)
+        recheck.setToolTip("Look at the folder and the chosen files again.")
+        recheck.clicked.connect(self._discover_fitted_rows)
         row.addWidget(recheck)
         box.addLayout(row)
 
@@ -1028,20 +1130,225 @@ class DTIALPSApplication(QMainWindow):
         id_row.addWidget(self.fitted_id_depth_spin)
         box.addLayout(id_row)
 
-        self.fitted_checklist_layout = QVBoxLayout()
-        self.fitted_checklist_layout.setSpacing(2)
-        box.addLayout(self.fitted_checklist_layout)
-        box.addStretch()
+        box.addWidget(_hline())
+
+        # One grid for every row, so the columns line up. Every role's row is
+        # built once and keeps its place; ``_refresh_fitted_panel`` hides only
+        # the maps the ALPS method does not read, and greys out the rest of
+        # what the run does not read. The grid scrolls when the window is short.
+        rows = QWidget()
+        grid = QGridLayout(rows)
+        grid.setContentsMargins(0, 0, 6, 0)
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(0)
+        grid.setColumnStretch(_FITTED_COL_FILE, 1)
+        grid.setColumnMinimumWidth(_FITTED_COL_RULE, 17)
+
+        heading = QHBoxLayout()
+        heading.addWidget(_column_heading("Name pattern"))
+        heading.addStretch()
+        reset = QLabel('<a href="#">Reset to defaults</a>')
+        reset.setToolTip("Put every row's name pattern back to the pipeline's own file name.")
+        reset.linkActivated.connect(lambda _: self._set_fitted_patterns(dict(DEFAULT_PATTERNS)))
+        heading.addWidget(reset)
+        grid.addLayout(heading, 0, _FITTED_COL_PATTERN)
+        grid.addWidget(_column_heading("File the run reads"), 0, _FITTED_COL_FILE)
+        grid.addWidget(_column_heading("Status"), 0, _FITTED_COL_STATUS)
+        grid.setRowMinimumHeight(0, 22)
+
+        grid_row = 1
+        for title, hint, roles in _FITTED_SECTIONS:
+            section = QLabel(f"<b>{title}</b>")
+            grid.addWidget(section, grid_row, _FITTED_COL_LABEL, 1, 2, Qt.AlignBottom)
+            hint_label = QLabel(hint)
+            hint_label.setWordWrap(True)
+            hint_label.setStyleSheet("color: gray;")
+            grid.addWidget(
+                hint_label,
+                grid_row,
+                _FITTED_COL_FILE,
+                1,
+                _FITTED_COL_STATUS - _FITTED_COL_FILE + 1,
+                Qt.AlignBottom,
+            )
+            grid.setRowMinimumHeight(grid_row, 26)
+            grid_row += 1
+            for role in roles:
+                self._build_fitted_row(grid, grid_row, role)
+                grid_row += 2
+        grid.setRowStretch(grid_row, 1)
+
+        rule = QFrame()
+        rule.setFrameShape(QFrame.VLine)
+        rule.setFrameShadow(QFrame.Sunken)
+        grid.addWidget(rule, 0, _FITTED_COL_RULE, grid_row, 1, Qt.AlignHCenter)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        # The group's own background shows through: the table is part of the
+        # group, not a panel inside it.
+        scroll.setWidget(rows)
+        scroll.viewport().setAutoFillBackground(False)
+        rows.setAutoFillBackground(False)
+        box.addWidget(scroll, stretch=1)
         return group
 
-    def _browse_fitted_dir(self):
-        """Open a directory browser for the fitted-maps folder."""
+    def _build_fitted_row(self, grid: QGridLayout, grid_row: int, role: str) -> None:
+        """
+        One role's row in the fitted-input table, and the detail line beneath it.
+
+        Left of the rule: the role and the name pattern that finds its file in
+        the folder. Right of it: the file itself, with Browse, Clear and status.
+        """
+        label = QLabel(ROLE_LABELS[role])
+        # The row's height rides on a widget, so a hidden row gives its space up.
+        label.setFixedHeight(_FITTED_ROW_HEIGHT)
+        grid.addWidget(label, grid_row, _FITTED_COL_LABEL)
+        pattern = QLineEdit(self.fitted_patterns[role])
+        pattern.setFixedWidth(_FITTED_PATTERN_WIDTH)
+        pattern.setPlaceholderText(DEFAULT_PATTERNS[role])
+        pattern.setToolTip(
+            "Name pattern: the file name looked for in the fitted-maps folder, as a glob "
+            "relative to it (* matches anything). Emptied, it goes back to its default. "
+            "Patterns are remembered between launches."
+        )
+        pattern.editingFinished.connect(lambda r=role: self._on_fitted_pattern_edited(r))
+        grid.addWidget(pattern, grid_row, _FITTED_COL_PATTERN)
+        edit = QLineEdit()
+        edit.editingFinished.connect(lambda r=role: self._on_fitted_path_edited(r))
+        grid.addWidget(edit, grid_row, _FITTED_COL_FILE)
+        browse = QPushButton("Browse...")
+        browse.setToolTip(
+            "Pick this one file by hand. It is kept when the folder or the name pattern changes."
+        )
+        browse.clicked.connect(lambda _=False, r=role: self._browse_fitted_file(r))
+        grid.addWidget(browse, grid_row, _FITTED_COL_BROWSE)
+        clear = QPushButton("Clear")
+        clear.setToolTip("Empty this row. The next folder Browse or Re-check may fill it again.")
+        clear.clicked.connect(lambda _=False, r=role: self._clear_fitted_row(r))
+        clear.setFixedWidth(60)
+        grid.addWidget(clear, grid_row, _FITTED_COL_CLEAR)
+        status = QLabel()
+        status.setTextFormat(Qt.RichText)
+        status.setFixedWidth(_FITTED_STATUS_WIDTH)
+        grid.addWidget(status, grid_row, _FITTED_COL_STATUS)
+
+        detail = QLabel()
+        detail.setWordWrap(True)
+        detail.setContentsMargins(0, 0, 0, 6)
+        detail.setVisible(False)
+        grid.addWidget(
+            detail, grid_row + 1, _FITTED_COL_FILE, 1, _FITTED_COL_STATUS - _FITTED_COL_FILE + 1
+        )
+
+        self.fitted_row_widgets[role] = _FittedRowWidgets(
+            label, pattern, edit, browse, clear, status, detail
+        )
+
+    def _fitted_row_path(self, role: str) -> str:
+        return next(row.path for row in self.fitted_rows if row.role == role)
+
+    def _discover_fitted_rows(self) -> None:
+        """
+        Search the fitted-maps folder and merge what it holds into the rows.
+
+        Every role is looked for, whatever the ALPS method, so a row hidden now
+        is already filled when a change of method shows it. Which rows win is
+        ``form_model.merge_discovery``'s decision.
+        """
+        folder = self.fitted_dir_edit.text().strip()
+        self.fitted_dir_searched = _typed_path(folder) if folder else ""
+        discovery = (
+            discover_fitted_inputs(self.fitted_dir_searched, METHOD_BOTH, self.fitted_patterns)
+            if folder
+            else None
+        )
+        self.fitted_rows = merge_discovery(self.fitted_rows, discovery)
+        self._update_run_button_state()
+
+    def _on_fitted_pattern_edited(self, role: str) -> None:
+        """Take a name pattern typed into a row; a blanked one goes back to its default."""
+        text = self.fitted_row_widgets[role].pattern.text()
+        self._set_fitted_patterns(with_fitted_pattern(self.fitted_patterns, role, text))
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        """Take a name pattern still being typed, so it is remembered too."""
+        patterns = self.fitted_patterns
+        for role, widgets in self.fitted_row_widgets.items():
+            patterns = with_fitted_pattern(patterns, role, widgets.pattern.text())
+        self._set_fitted_patterns(patterns)
+        super().closeEvent(event)
+
+    def _set_fitted_patterns(self, patterns: dict[str, str]) -> None:
+        """
+        Adopt ``patterns``, remember them, and search again for each role whose
+        pattern changed.
+
+        Only those roles (``form_model.changed_pattern_roles``): every other
+        row keeps what it has, a cleared one staying empty. A row picked by
+        hand is ``form_model.merge_discovery``'s to keep. The folder searched
+        is the one discovery last searched, not a half-typed field.
+        """
+        changed = changed_pattern_roles(self.fitted_patterns, patterns)
+        self.fitted_patterns = patterns
+        for role, widgets in self.fitted_row_widgets.items():
+            if widgets.pattern.text() != patterns[role]:
+                widgets.pattern.setText(patterns[role])
+        if not changed:
+            return
+        save_fitted_patterns(self._settings, patterns)
+        if self.fitted_dir_searched:
+            discovery = discover_fitted_inputs(self.fitted_dir_searched, METHOD_BOTH, patterns)
+            self.fitted_rows = merge_discovery(self.fitted_rows, discovery, roles=changed)
+        self._update_run_button_state()
+
+    def _browse_fitted_dir(self) -> None:
+        """Open a directory browser for the fitted-maps folder, then run discovery."""
         user_config = get_user_config()
         initial_dir = user_config.get_initial_dir(UserConfig.KEY_SUBJECT_FOLDER)
         path = QFileDialog.getExistingDirectory(self, "Select Fitted-Maps Folder", initial_dir)
         if path:
             self.fitted_dir_edit.setText(path)
             user_config.set_from_path(UserConfig.KEY_SUBJECT_FOLDER, path)
+            self._discover_fitted_rows()
+
+    def _browse_fitted_file(self, role: str) -> None:
+        """Pick one role's file by hand."""
+        current = self._fitted_row_path(role)
+        initial_dir = (
+            os.path.dirname(current)
+            or self.fitted_dir_searched
+            or get_user_config().get_initial_dir(UserConfig.KEY_SUBJECT_FOLDER)
+        )
+        path, _ = QFileDialog.getOpenFileName(
+            self, f"Select {ROLE_LABELS[role]}", initial_dir, "All files (*)"
+        )
+        if path:
+            self.fitted_rows = pick_fitted_file(self.fitted_rows, role, path)
+            self._update_run_button_state()
+
+    def _clear_fitted_row(self, role: str) -> None:
+        """
+        Empty one row, hand-picked or discovered.
+
+        Discovery is not run again here: the row stays empty (which is how a
+        discovered warp is dropped to make registration run) until the next
+        folder Browse or Re-check, which may fill it.
+        """
+        self.fitted_rows = clear_fitted_row(self.fitted_rows, role)
+        self._update_run_button_state()
+
+    def _on_fitted_path_edited(self, role: str) -> None:
+        """A path typed into a row is picked by hand; an emptied field clears the row."""
+        text = self.fitted_row_widgets[role].edit.text().strip()
+        if text == self._fitted_row_path(role):
+            return
+        if text:
+            self.fitted_rows = pick_fitted_file(self.fitted_rows, role, _typed_path(text))
+            self._update_run_button_state()
+        else:
+            self._clear_fitted_row(role)
 
     def _on_start_from_change(self):
         """Swap Data Input's input section and the sidebar for the chosen start point."""
@@ -1055,20 +1362,38 @@ class DTIALPSApplication(QMainWindow):
     def _refresh_fitted_panel(
         self, form_state: FormState, subjects: list[SubjectFiles], fitted: FittedStart | None
     ) -> None:
-        """Redraw the subject id and checklist of the fitted-maps folder."""
+        """Redraw the subject id and the fitted-input rows from ``form_model``."""
         if not is_fitted(form_state):
             return
         self.fitted_subject_label.setText(
-            f"Subject ID: {subjects[0].subject_id}" if subjects else "No folder chosen."
+            f"Subject ID: {subjects[0].subject_id} (from the FA map's folder)"
+            if subjects
+            else "Subject ID: named by the FA map's folder, once one is chosen."
         )
-        self._clear_layout(self.fitted_checklist_layout)
-        for row in fitted_checklist(fitted):
-            marker, color = _CHECKLIST_STYLES[row.status]
-            label = QLabel(f"{marker} {html.escape(row.text)}")
-            label.setTextFormat(Qt.RichText)
-            label.setWordWrap(True)
-            label.setStyleSheet(f"color: {color};")
-            self.fitted_checklist_layout.addWidget(label)
+        views = {view.role: view for view in fitted_row_views(form_state, fitted)}
+        for role, widgets in self.fitted_row_widgets.items():
+            view = views.get(role)
+            for widget in widgets.row:
+                widget.setVisible(view is not None)
+            if view is None:
+                widgets.detail.setVisible(False)
+                continue
+            for widget in widgets.inputs:
+                widget.setEnabled(view.status != NOT_READ)
+            if widgets.edit.text() != view.path:
+                widgets.edit.setText(view.path)
+            in_field = view.status in _FITTED_STATUS_IN_FIELD
+            beneath = view.status in _FITTED_STATUS_BENEATH
+            marker, color = _FITTED_ROW_STYLES[view.status]
+            in_column = "" if in_field or beneath else html.escape(view.detail)
+            widgets.status.setText(f"{marker} {in_column}".strip())
+            widgets.status.setStyleSheet(f"color: {color};")
+            placeholder = view.detail[:1].upper() + view.detail[1:] if in_field else ""
+            widgets.edit.setPlaceholderText(placeholder)
+            widgets.edit.setToolTip(placeholder)
+            widgets.detail.setText(view.detail if beneath else "")
+            widgets.detail.setStyleSheet(f"color: {color};")
+            widgets.detail.setVisible(beneath)
 
     # --- Data-input handlers --------------------------------------------- #
     def _on_pe_auto_change(self):
@@ -2628,7 +2953,7 @@ class DTIALPSApplication(QMainWindow):
         )
         if not ok:
             if kind == "no_subjects" and is_fitted(form_state):
-                QMessageBox.critical(self, "Validation Error", "No fitted-maps folder chosen.")
+                QMessageBox.critical(self, "Validation Error", "No FA map chosen.")
             elif kind == "no_subjects":
                 QMessageBox.critical(self, "Validation Error", "No subject folders added.")
             elif kind == "invalid_subjects":
@@ -2651,6 +2976,17 @@ class DTIALPSApplication(QMainWindow):
 
         batch_state = build_batch_state(form_state, subjects)
         if is_fitted(form_state):
+            # A row the strip still lists (an ambiguous warp reads to the
+            # engine as "no warp, register") stops the run here too.
+            fitted = self._fitted_start(form_state)
+            unmet = [
+                blocker.text
+                for blocker in compute_blockers(form_state, subjects, (), fitted)
+                if blocker.target == NAV_DATA_INPUT
+            ]
+            if unmet:
+                QMessageBox.critical(self, "Validation Error", "\n".join(unmet))
+                return
             # The same refusal the batch route and the CLI make, here so it is a
             # dialog before anything starts rather than a failed worker.
             try:
@@ -2882,10 +3218,15 @@ def _bold(label: QLabel) -> QLabel:
     return label
 
 
+def _column_heading(text: str) -> QLabel:
+    """A table column's heading: muted, so it reads as a caption, not a value."""
+    label = QLabel(text)
+    label.setStyleSheet("color: gray;")
+    return label
+
+
 def _hline() -> QWidget:
     """A horizontal separator line."""
-    from PySide6.QtWidgets import QFrame
-
     line = QFrame()
     line.setFrameShape(QFrame.HLine)
     line.setFrameShadow(QFrame.Sunken)

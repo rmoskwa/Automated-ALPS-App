@@ -130,7 +130,7 @@ class BatchRunner:
             reverse_pe_path=subject_files.reverse_pe_path,
             # Where the run starts
             start_from=batch_config.start_from,
-            fitted_dir=batch_config.fitted_dir,
+            fitted_inputs=dict(batch_config.fitted_inputs),
             # Denoising parameters
             run_denoising=batch_config.run_denoising,
             dwidenoise_options=dict(batch_config.dwidenoise_options),
@@ -187,9 +187,9 @@ class BatchRunner:
             would reject the run, but only after the earlier stages had run.
 
         FittedMapsError
-            If an ROI-only run cannot start: its fitted-maps folder is
-            incomplete or ambiguous, its output directory would put results
-            into that folder, or it was given other than one subject. Also
+            If an ROI-only run cannot start: its fitted inputs are
+            incomplete or fail a header check, its output directory would put
+            results into a directory holding one of them, or it was given other than one subject. Also
             checked before anything is written.
 
         Returns

@@ -24,7 +24,9 @@ import argparse
 import os
 import signal
 import sys
+from collections.abc import Mapping
 from dataclasses import fields
+from typing import TYPE_CHECKING
 
 from ..processing.constants import (
     ALPS_METHODS,
@@ -46,6 +48,9 @@ from .validators import (
     validate_sphere_radii,
     validate_square_lengths,
 )
+
+if TYPE_CHECKING:
+    from ..processing.fitted_maps import FittedDiscovery
 
 # --- The --opt stage vocabulary ---------------------------------------------
 # Derived from BatchConfig's own `*_options` field names -- `dwifslpreproc_options`
@@ -475,8 +480,9 @@ def build_config(args: argparse.Namespace) -> BatchConfig:
     config.output_dir = os.path.abspath(args.output)
     if args.fitted:
         # Supplying the folder selects the start point, as --synb0-dir selects
-        # its route. The reverse does not hold: see `execute`.
-        config.fitted_dir = os.path.abspath(args.fitted)
+        # its route. The reverse does not hold: see `execute`. The fitted
+        # inputs the folder holds are filled in by `resolve_fitted_inputs`,
+        # once the ALPS method that decides them is known.
         config.start_from = START_FROM_FITTED
     config.staging_enabled = args.staging
     config.staging_dir = args.staging_dir
@@ -571,7 +577,9 @@ def _apply_tooling(config: BatchConfig, args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------
 
 
-def resolve_subjects(args: argparse.Namespace) -> list:
+def resolve_subjects(
+    args: argparse.Namespace, fitted_inputs: Mapping[str, str] | None = None
+) -> list:
     """
     Turn the data flags into a deduped subject list.
 
@@ -589,7 +597,10 @@ def resolve_subjects(args: argparse.Namespace) -> list:
     )
 
     if args.fitted:
-        folder = os.path.abspath(args.fitted)
+        # An ROI-only subject is named by the directory its FA map is in. With
+        # no FA map there is no run either; the folder names the refusal.
+        fa_path = (fitted_inputs or {}).get("FA")
+        folder = os.path.dirname(fa_path) if fa_path else os.path.abspath(args.fitted)
         return [
             SubjectFiles(folder_path=folder, subject_id=subject_id_from_path(folder, args.id_depth))
         ]
@@ -613,6 +624,21 @@ def resolve_subjects(args: argparse.Namespace) -> list:
         discovered = discover_with_subdir_fallback(path, args.id_depth)
         subjects.extend(new_unique_runs(subjects, discovered))
     return subjects
+
+
+def resolve_fitted_inputs(args: argparse.Namespace, config: BatchConfig) -> "FittedDiscovery":
+    """
+    Search the ``--fitted`` folder and give ``config`` the fitted inputs found.
+
+    Discovery uses the default name patterns, so the folder is read exactly as
+    it was when it was the run's input itself. Returns the discovery, which
+    says what was missing or ambiguous and so has no path in the mapping.
+    """
+    from ..processing.fitted_maps import discover_fitted_inputs
+
+    discovery = discover_fitted_inputs(os.path.abspath(args.fitted), config.alps_method)
+    config.fitted_inputs = discovery.paths
+    return discovery
 
 
 def validate_data_flags(args: argparse.Namespace) -> str | None:
@@ -777,13 +803,14 @@ def execute(args: argparse.Namespace) -> int:
 
     from_fitted = config.start_from == START_FROM_FITTED
     if from_fitted and not args.fitted:
-        # The folder is run placement, so an ROI-only protocol cannot carry it.
+        # The fitted inputs are run placement, so an ROI-only protocol cannot carry them.
         return fail(
             f"{args.config} describes an ROI-only run (start_from: {START_FROM_FITTED}). "
             f"Pass --fitted DIR, or set start_from to {START_FROM_RAW}"
         )
 
-    subjects = resolve_subjects(args)
+    discovery = resolve_fitted_inputs(args, config) if from_fitted else None
+    subjects = resolve_subjects(args, config.fitted_inputs)
     if not subjects:
         return fail("no subjects found. Check the paths given to --subjects")
 
@@ -795,7 +822,7 @@ def execute(args: argparse.Namespace) -> int:
     inspection = None
     try:
         if from_fitted:
-            inspection = check_fitted_run(config, subjects[0].subject_id)
+            inspection = check_fitted_run(config, subjects[0].subject_id, discovery)
         else:
             check_reverse_pe_available(subjects, config.rpe_scheme, config.use_synb0)
     except (MissingReversePeError, FittedMapsError) as err:
@@ -805,10 +832,8 @@ def execute(args: argparse.Namespace) -> int:
     missing = preflight(config.use_synb0, config.start_from, reuses_warp)
 
     if args.dry_run:
-        if inspection is not None:
-            table = render.format_fitted_table(
-                subjects[0].subject_id, inspection, config.output_dir
-            )
+        if discovery is not None:
+            table = render.format_fitted_table(subjects[0].subject_id, discovery, config.output_dir)
         else:
             table = render.format_subject_table(subjects, config.output_dir, args.id_depth)
         for line in table:

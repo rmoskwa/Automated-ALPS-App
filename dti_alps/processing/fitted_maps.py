@@ -1,17 +1,22 @@
 """
-The fitted-maps folder: the read-only input of an ROI-only run.
+The fitted inputs: the read-only input of an ROI-only run.
 
-Four things live here, all Qt-free:
+The fitted inputs are one file per role (:data:`ROLES`), each its own path. Five
+things live here, all Qt-free:
 
-* :func:`inspect_fitted_maps` looks at a folder and reports, as plain data, each
-  file the run needs as found, missing or ambiguous, whether an existing
-  registration warp will be reused, and what is wrong with the headers of the
-  maps it found. A folder without a warp must hold the preprocessed DWI and
-  its gradients instead, which registration reads in place to build the brain
-  mask. It reads names and headers, never voxel data.
+* :func:`discover_fitted_inputs` searches a fitted-maps folder with one name
+  pattern (a glob) per role and reports each role as found, missing or
+  ambiguous. It reads names only. A front end that starts from a folder turns
+  the result into the role -> path mapping a run takes.
+* :func:`inspect_fitted_inputs` looks at such a mapping and reports, as plain
+  data, the required roles that have no path, whether a registration warp will
+  be reused, and what is wrong with the headers of the maps. Without a warp the
+  run needs the preprocessed DWI and its gradients instead, which registration
+  reads in place to build the brain mask. It reads headers, never voxel data,
+  and never globs.
 * :func:`check_fitted_run` is the refusal both front ends reach before anything
-  is written: an incomplete or ambiguous folder, or an output directory that
-  would put results into the source.
+  is written: incomplete fitted inputs, a failed header check, or an output
+  directory that would put results into a directory a selected file is in.
 * :func:`import_fitted_maps` copies the maps into a subject's output folder under
   the pipeline's own names, so the result is indistinguishable from the results
   folder of a run that started from raw DWI.
@@ -19,16 +24,16 @@ Four things live here, all Qt-free:
   refuses one whose volumes are not in MRtrix component order, which would
   otherwise give wrong ALPS-LAB values without an error.
 
-Files are found by suffix (``*_FA.nii.gz``), whatever precedes it. A suffix that
-matches more than one file is ambiguous and refused, never resolved by taking
-the first.
+A name pattern that matches more than one file is ambiguous and refused, never
+resolved by taking the first.
 """
 
 import glob
+import gzip
 import os
 import shutil
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, NamedTuple
 
 import nibabel as nib
@@ -45,13 +50,36 @@ FOUND = "found"
 MISSING = "missing"
 AMBIGUOUS = "ambiguous"
 
-# Each fitted map's suffix, and the PipelineState attribute holding the path it
+# Each fitted map's role, and the PipelineState attribute holding the path it
 # is imported to. Every run needs the first group; the second is needed only
 # when the ALPS method computes ALPS-PAS.
 _ALWAYS = {"FA": "fa_path", "tensor": "tensor_path", "V1": "v1_path"}
 _PAS_ONLY = {"L2": "l2_path", "L3": "l3_path", "V2": "v2_path", "V3": "v3_path"}
 _STATE_PATHS = {**_ALWAYS, **_PAS_ONLY}
 _PAS_METHODS = (results_layout.METHOD_PAS, results_layout.METHOD_BOTH)
+
+WARP = "warp"
+BRAIN_MASK = "brain_mask"
+# What registration reads when the fitted inputs bring no warp: the
+# preprocessed DWI and its gradients.
+_REGISTRATION_INPUTS = ("dwi_preproc", "bvecs_preproc", "bvals_preproc")
+
+#: The roles a run can go without: no warp means registration runs.
+OPTIONAL_ROLES = (WARP, BRAIN_MASK)
+
+#: Every role a fitted input can fill, in report order.
+ROLES: tuple[str, ...] = (*_STATE_PATHS, WARP, BRAIN_MASK, *_REGISTRATION_INPUTS)
+
+#: Each role's default name pattern: the name the pipeline itself writes, as a
+#: glob relative to the fitted-maps folder.
+DEFAULT_PATTERNS: dict[str, str] = {
+    **{role: f"*_{role}.nii.gz" for role in _STATE_PATHS},
+    WARP: f"{results_layout.REGISTRATION_DIR}/{results_layout.inverse_warp_glob()}",
+    BRAIN_MASK: f"{results_layout.REGISTRATION_DIR}/{results_layout.brain_mask_glob()}",
+    "dwi_preproc": "*_dwi_preproc.nii.gz",
+    "bvecs_preproc": "*_bvecs_preproc",
+    "bvals_preproc": "*_bvals_preproc",
+}
 
 # How many volumes a map must hold, and what to call it. The tensor is the six
 # unique components; an eigenvector map is one vector per voxel.
@@ -62,15 +90,6 @@ _VOLUMES = {
     "V3": (3, "an eigenvector map"),
 }
 
-_MAP_GLOB = "*_{suffix}.nii.gz"
-# What registration reads when the folder brings no warp: the preprocessed DWI
-# and its gradients, under the names preprocessing writes them.
-_REGISTRATION_INPUT_GLOBS = {
-    "dwi_preproc": "*_dwi_preproc.nii.gz",
-    "bvecs_preproc": "*_bvecs_preproc",
-    "bvals_preproc": "*_bvals_preproc",
-}
-_INVERSE_WARP_LABEL = "registration warp"
 # The tensor-order check looks inside FA above this, where tissue is, ...
 _ORDER_CHECK_FA = 0.2
 # ... and there asks that volumes 1 and 2 be positive in at least this share
@@ -80,50 +99,76 @@ _ORDER_CHECK_MAGNITUDE_FACTOR = 4.0
 # How far two affines may differ, element by element, and still be one grid.
 _AFFINE_TOLERANCE = 1e-3
 _TRANSFORMED_GLOB = "{prefix}_*_transformed.nii.gz"
+_GZIP_MAGIC = b"\x1f\x8b"
+# zlib's own default, not Python's 9: far quicker on a large warp, little bigger.
+_GZIP_LEVEL = 6
 
 
 class FittedMapsError(Exception):
-    """A fitted-maps folder cannot start an ROI-only run. The message says why."""
+    """The fitted inputs cannot start an ROI-only run. The message says why."""
+
+
+def map_roles(alps_method: str) -> tuple[str, ...]:
+    """The maps ``alps_method`` needs, in report order."""
+    if alps_method in _PAS_METHODS:
+        return (*_ALWAYS, *_PAS_ONLY)
+    return tuple(_ALWAYS)
+
+
+def run_roles(alps_method: str, reuses_warp: bool) -> tuple[str, ...]:
+    """
+    The roles a run using ``alps_method`` reads, in report order.
+
+    The maps the method needs and the warp, always. With a warp to reuse, the
+    brain mask too; without one, the preprocessed DWI and gradients that
+    registration reads instead, and no brain mask. Everything but the warp and
+    the brain mask (:data:`OPTIONAL_ROLES`) is required.
+    """
+    registration = (BRAIN_MASK,) if reuses_warp else _REGISTRATION_INPUTS
+    return (*map_roles(alps_method), WARP, *registration)
 
 
 @dataclass(frozen=True)
 class FittedFile:
-    """One file an ROI-only run looks for, and what the folder holds for it."""
+    """One role discovery looked for, and what the fitted-maps folder holds for it."""
 
-    suffix: str
-    pattern: str  # the glob, relative to the fitted-maps folder
+    role: str
+    pattern: str  # the name pattern, a glob relative to the fitted-maps folder
     status: str  # FOUND, MISSING or AMBIGUOUS
     path: str | None = None  # set only when FOUND
     matches: tuple[str, ...] = ()  # every match; more than one when AMBIGUOUS
 
 
 @dataclass(frozen=True)
-class HeaderProblem:
-    """One fitted map whose header rules the folder out."""
-
-    path: str
-    message: str  # one line, opening with the file's name
-
-
-@dataclass(frozen=True)
-class FittedMapsInspection:
-    """What :func:`inspect_fitted_maps` found, as plain data."""
+class FittedDiscovery:
+    """What :func:`discover_fitted_inputs` found, as plain data."""
 
     folder: str
-    files: tuple[FittedFile, ...]  # the maps the ALPS method requires, in order
-    warp: FittedFile
-    brain_mask: FittedFile  # optional: a run goes ahead without one
-    # The preprocessed DWI, bvecs and bvals, in that order, when the folder has
-    # no warp and the run must register; empty otherwise.
-    registration_inputs: tuple[FittedFile, ...] = ()
-    # What the headers of the found maps rule out: a map on another grid, one
-    # with the wrong number of volumes, or one that cannot be read.
-    header_problems: tuple[HeaderProblem, ...] = ()
+    alps_method: str
+    # One per role the ALPS method can read, in ROLES order.
+    files: tuple[FittedFile, ...]
+
+    def __getitem__(self, role: str) -> FittedFile:
+        return next(f for f in self.files if f.role == role)
 
     @property
-    def brain_mask_path(self) -> str | None:
-        """The brain mask to import, or None when there is none or more than one."""
-        return self.brain_mask.path
+    def paths(self) -> dict[str, str]:
+        """The fitted inputs the folder gives: each found role and its path."""
+        return {f.role: f.path for f in self.files if f.path is not None}
+
+    @property
+    def maps(self) -> tuple[FittedFile, ...]:
+        """The maps the ALPS method requires, in order."""
+        return tuple(self[role] for role in map_roles(self.alps_method))
+
+    @property
+    def warp(self) -> FittedFile:
+        return self[WARP]
+
+    @property
+    def brain_mask(self) -> FittedFile:
+        """Optional: a run goes ahead without one."""
+        return self[BRAIN_MASK]
 
     @property
     def reuses_warp(self) -> bool:
@@ -131,39 +176,118 @@ class FittedMapsInspection:
         return self.warp.status == FOUND
 
     @property
+    def registration_inputs(self) -> tuple[FittedFile, ...]:
+        """
+        The preprocessed DWI, bvecs and bvals, in that order, when the folder
+        has no warp and the run must register; empty otherwise.
+        """
+        if self.warp.status != MISSING:
+            return ()
+        return tuple(self[role] for role in _REGISTRATION_INPUTS)
+
+    @property
+    def blocking(self) -> tuple[FittedFile, ...]:
+        """
+        The files that keep the folder from starting a run, in order: each
+        required one that is missing or ambiguous. A missing warp is not among
+        them (the run registers instead, from ``registration_inputs``); more
+        than one warp is.
+        """
+        required = [*self.maps, *self.registration_inputs]
+        if self.warp.status == AMBIGUOUS:
+            required.append(self.warp)
+        return tuple(f for f in required if f.status != FOUND)
+
+    @property
+    def complete(self) -> bool:
+        """True when every file the run requires was found, exactly once."""
+        return not self.blocking
+
+
+def _look_for(folder: str, role: str, pattern: str) -> FittedFile:
+    matches = tuple(sorted(glob.glob(os.path.join(glob.escape(folder), pattern))))
+    if len(matches) == 1:
+        return FittedFile(role, pattern, FOUND, path=matches[0], matches=matches)
+    return FittedFile(role, pattern, AMBIGUOUS if matches else MISSING, matches=matches)
+
+
+def discover_fitted_inputs(
+    folder: str, alps_method: str, patterns: Mapping[str, str] | None = None
+) -> FittedDiscovery:
+    """
+    Search ``folder`` for the fitted inputs of a run using ``alps_method``.
+
+    ``patterns`` gives a name pattern for any role; a role it leaves out is
+    looked for under its :data:`DEFAULT_PATTERNS` entry. A pattern is a glob
+    relative to ``folder``, whose own name is taken literally. The ALPS-PAS
+    maps are looked for only when the method reads them.
+
+    Reads names only. Never raises: a folder that does not exist reports every
+    role missing.
+    """
+    patterns = {**DEFAULT_PATTERNS, **(patterns or {})}
+    pas_skipped = set(_PAS_ONLY) - set(map_roles(alps_method))
+    return FittedDiscovery(
+        folder=folder,
+        alps_method=alps_method,
+        files=tuple(
+            _look_for(folder, role, patterns[role]) for role in ROLES if role not in pas_skipped
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class HeaderProblem:
+    """One fitted input whose header, or absence, rules the run out."""
+
+    path: str
+    message: str  # one line, opening with the file's name
+
+
+@dataclass(frozen=True)
+class FittedInputsInspection:
+    """What :func:`inspect_fitted_inputs` found, as plain data."""
+
+    # The fitted inputs the run reads, in ROLES order: the maps the ALPS method
+    # requires, then the warp and brain mask when a warp is reused, or the
+    # preprocessed DWI and gradients when it is not.
+    inputs: dict[str, str] = field(default_factory=dict)
+    # The required roles that have no path, in ROLES order.
+    missing: tuple[str, ...] = ()
+    # What the headers of the maps rule out: a map on another grid, one with
+    # the wrong number of volumes, or one that cannot be read. Also any other
+    # selected file that is not there.
+    header_problems: tuple[HeaderProblem, ...] = ()
+
+    @property
+    def reuses_warp(self) -> bool:
+        """True when the warp role has a path: registration will not run."""
+        return WARP in self.inputs
+
+    @property
+    def brain_mask_path(self) -> str | None:
+        """The brain mask to import, or None when there is none."""
+        return self.inputs.get(BRAIN_MASK)
+
+    @property
     def brain_mask_source(self) -> BrainMaskSource | None:
-        """The series registration masks from; None when a warp is reused or one is not found."""
-        found = {f.suffix: f.path for f in self.registration_inputs if f.path}
-        if len(found) < len(_REGISTRATION_INPUT_GLOBS):
+        """The series registration masks from; None when a warp is reused or one is not given."""
+        if self.reuses_warp or any(role not in self.inputs for role in _REGISTRATION_INPUTS):
             return None
         return BrainMaskSource(
-            dwi=found["dwi_preproc"], bvecs=found["bvecs_preproc"], bvals=found["bvals_preproc"]
+            dwi=self.inputs["dwi_preproc"],
+            bvecs=self.inputs["bvecs_preproc"],
+            bvals=self.inputs["bvals_preproc"],
         )
 
     @property
     def ok(self) -> bool:
         """
-        True when the folder can start a run: every required map was found
-        with a sound header, and so was either one warp to reuse or the three
-        files registration reads.
+        True when the fitted inputs can start a run: every required map has a
+        path and a sound header, and so does either a warp to reuse or the
+        three files registration reads.
         """
-        if self.header_problems or not all(f.status == FOUND for f in self.files):
-            return False
-        return self.reuses_warp or self.brain_mask_source is not None
-
-
-def required_suffixes(alps_method: str) -> tuple[str, ...]:
-    """The map suffixes ``alps_method`` needs, in report order."""
-    if alps_method in _PAS_METHODS:
-        return (*_ALWAYS, *_PAS_ONLY)
-    return tuple(_ALWAYS)
-
-
-def _look_for(folder: str, suffix: str, pattern: str) -> FittedFile:
-    matches = tuple(sorted(glob.glob(os.path.join(glob.escape(folder), pattern))))
-    if len(matches) == 1:
-        return FittedFile(suffix, pattern, FOUND, path=matches[0], matches=matches)
-    return FittedFile(suffix, pattern, AMBIGUOUS if matches else MISSING, matches=matches)
+        return not self.missing and not self.header_problems
 
 
 class _Header(NamedTuple):
@@ -178,28 +302,31 @@ def _dimensions(shape: tuple[int, ...]) -> str:
     return "x".join(str(n) for n in shape)
 
 
-def _check_headers(files: tuple[FittedFile, ...]) -> tuple[HeaderProblem, ...]:
+def _check_headers(inputs: Mapping[str, str]) -> tuple[HeaderProblem, ...]:
     """
-    The header problems among the found maps in ``files``.
+    The header problems among the maps in ``inputs``, and each other file in it
+    that does not exist.
 
     The grid every map must share is that of the first readable one.
     """
     problems: list[HeaderProblem] = []
     reference: _Header | None = None  # the first readable map
-    for item in files:
-        if item.status != FOUND or item.path is None:
+    for role, path in inputs.items():
+        name = os.path.basename(path)
+        if role not in _STATE_PATHS:
+            if not os.path.isfile(path):
+                problems.append(HeaderProblem(path, f"{name} is not a file ({path})"))
             continue
-        name = os.path.basename(item.path)
         found: list[str] = []
         try:
-            image = nib.load(item.path)
+            image = nib.load(path)
             header = _Header(name, tuple(image.shape), image.affine)
         except (ImageFileError, OSError, EOFError, ValueError):
-            problems.append(HeaderProblem(item.path, f"{name} is not a readable NIfTI image"))
+            problems.append(HeaderProblem(path, f"{name} is not a readable NIfTI image"))
             continue
 
-        if item.suffix in _VOLUMES:
-            volumes, what = _VOLUMES[item.suffix]
+        if role in _VOLUMES:
+            volumes, what = _VOLUMES[role]
             if header.shape[3:] != (volumes,):
                 found.append(
                     f"has dimensions {_dimensions(header.shape)}; {what} holds {volumes} volumes"
@@ -217,74 +344,79 @@ def _check_headers(files: tuple[FittedFile, ...]) -> tuple[HeaderProblem, ...]:
                 f"is on a different grid from {reference.name}: "
                 "same dimensions, another position, orientation or voxel size"
             )
-        problems += [HeaderProblem(item.path, f"{name} {text}") for text in found]
+        problems += [HeaderProblem(path, f"{name} {text}") for text in found]
     return tuple(problems)
 
 
-def inspect_fitted_maps(folder: str, alps_method: str) -> FittedMapsInspection:
+def inspect_fitted_inputs(inputs: Mapping[str, str], alps_method: str) -> FittedInputsInspection:
     """
-    Report what ``folder`` holds for an ROI-only run using ``alps_method``.
+    Report whether the fitted ``inputs`` (role -> path) can start an ROI-only
+    run using ``alps_method``.
 
-    Never raises: a folder that does not exist reports every file missing.
+    A role with no path, or an empty one, is not given. A warp with a path is
+    reused, and then the preprocessed DWI and gradients are not read; without
+    one they are required, and a brain mask is not read. Maps the method does
+    not need are not read either.
+
+    Works from the paths alone and never globs. Never raises.
     """
-    files = tuple(
-        _look_for(folder, suffix, _MAP_GLOB.format(suffix=suffix))
-        for suffix in required_suffixes(alps_method)
-    )
-    reg = results_layout.REGISTRATION_DIR
-    warp = _look_for(
-        folder, _INVERSE_WARP_LABEL, os.path.join(reg, results_layout.inverse_warp_glob())
-    )
-    mask = _look_for(folder, "brain_mask", os.path.join(reg, results_layout.brain_mask_glob()))
-    registration_inputs: tuple[FittedFile, ...] = ()
-    if warp.status == MISSING:
-        registration_inputs = tuple(
-            _look_for(folder, suffix, pattern)
-            for suffix, pattern in _REGISTRATION_INPUT_GLOBS.items()
-        )
-    return FittedMapsInspection(
-        folder=folder,
-        files=files,
-        warp=warp,
-        brain_mask=mask,
-        registration_inputs=registration_inputs,
-        header_problems=_check_headers(files),
+    given = {role: inputs[role] for role in ROLES if inputs.get(role)}
+    read = run_roles(alps_method, reuses_warp=WARP in given)
+    used = {role: given[role] for role in read if role in given}
+    return FittedInputsInspection(
+        inputs=used,
+        missing=tuple(r for r in read if r not in given and r not in OPTIONAL_ROLES),
+        header_problems=_check_headers(used),
     )
 
 
-def _problems(inspection: FittedMapsInspection) -> list[str]:
-    """One line per reason ``inspection`` cannot start a run."""
+def _discovery_problems(discovery: FittedDiscovery) -> list[str]:
+    """One line per file that keeps ``discovery``'s folder from starting a run."""
     lines = []
-    # A missing warp is not itself a problem: the run registers instead, and
-    # what that needs is in registration_inputs.
-    required = [*inspection.files, *inspection.registration_inputs]
-    if inspection.warp.status == AMBIGUOUS:
-        required.append(inspection.warp)
-    for item in required:
+    for item in discovery.blocking:
         if item.status == MISSING:
             lines.append(f"  missing: {item.pattern}")
-        elif item.status == AMBIGUOUS:
+        else:
             names = ", ".join(os.path.basename(m) for m in item.matches)
             lines.append(f"  ambiguous: {item.pattern} matches {names}")
-    if any(f.status != FOUND for f in inspection.registration_inputs):
+    if any(f.status != FOUND for f in discovery.registration_inputs):
         lines.append(
-            f"  (the folder has no {inspection.warp.pattern} to reuse, so the run must "
+            f"  (the folder has no {discovery.warp.pattern} to reuse, so the run must "
             "register, which reads the preprocessed DWI and its gradients)"
         )
-    lines += [f"  {problem.message}" for problem in inspection.header_problems]
     return lines
 
 
-def _require_usable(inspection: FittedMapsInspection) -> None:
-    if not inspection.ok:
-        raise FittedMapsError(
-            "\n".join(
-                [
-                    f"The fitted-maps folder {inspection.folder} cannot start an ROI-only run:",
-                    *_problems(inspection),
-                ]
-            )
+def _missing_problems(inspection: FittedInputsInspection) -> list[str]:
+    """One line per required role ``inspection`` found no path for."""
+    lines = [f"  missing: {role}" for role in inspection.missing]
+    if any(role in inspection.missing for role in _REGISTRATION_INPUTS):
+        lines.append(
+            "  (there is no warp to reuse, so the run must register, which reads the "
+            "preprocessed DWI and its gradients)"
         )
+    return lines
+
+
+def _require_usable(
+    inspection: FittedInputsInspection, discovery: FittedDiscovery | None = None
+) -> None:
+    """
+    Raise unless ``inspection`` passed and ``discovery``, when the inputs came
+    from a folder, left nothing required missing or ambiguous.
+
+    With a discovery the refusal is worded the way the folder's user thinks: by
+    folder and name pattern, and naming the matches of an ambiguous one.
+    """
+    if discovery is not None:
+        heading = f"The fitted-maps folder {discovery.folder} cannot start an ROI-only run:"
+        lines = _discovery_problems(discovery)
+    else:
+        heading = "The fitted inputs cannot start an ROI-only run:"
+        lines = _missing_problems(inspection)
+    lines += [f"  {problem.message}" for problem in inspection.header_problems]
+    if lines or not inspection.ok:
+        raise FittedMapsError("\n".join([heading, *lines]))
 
 
 def _is_within(path: str, folder: str) -> bool:
@@ -293,99 +425,133 @@ def _is_within(path: str, folder: str) -> bool:
     return os.path.commonpath([folder, os.path.realpath(path)]) == folder
 
 
-def output_enters_fitted_folder(output_dir: str, fitted_dir: str, subject_id: str) -> bool:
-    """
-    True when a run into ``output_dir`` would put results into ``fitted_dir``.
+def source_directories(inputs: Mapping[str, str]) -> tuple[str, ...]:
+    """Every distinct directory holding one of the fitted ``inputs``, in ROLES order."""
+    folders = (os.path.dirname(os.path.abspath(inputs[r])) for r in ROLES if inputs.get(r))
+    return tuple(dict.fromkeys(folders))
 
-    That is: the output directory is the fitted-maps folder, inside it, or its
-    parent (which would file the subject's results into the folder itself), or
-    the subject's own output folder resolves into it through a symlink. False
-    while either path is still empty, so a front end can ask on every form
+
+def output_enters_fitted_inputs(
+    output_dir: str, inputs: Mapping[str, str], subject_id: str
+) -> str | None:
+    """
+    The first directory holding a fitted input that a run into ``output_dir``
+    would put results into, or None when there is none.
+
+    That is: the output directory is that directory, inside it, or its parent
+    (which could file the subject's results into the directory itself), or the
+    subject's own output folder resolves into it through a symlink. None while
+    the output directory is still empty, so a front end can ask on every form
     change without an empty field reading as the working directory.
     """
-    if not output_dir or not fitted_dir:
-        return False
-    folder = os.path.realpath(fitted_dir)
+    if not output_dir:
+        return None
     output = os.path.realpath(output_dir)
-    return (
-        _is_within(output, folder)
-        or output == os.path.dirname(folder)
-        or _is_within(os.path.join(output, subject_id), folder)
-    )
+    for source in source_directories(inputs):
+        folder = os.path.realpath(source)
+        if (
+            _is_within(output, folder)
+            or output == os.path.dirname(folder)
+            or _is_within(os.path.join(output, subject_id), folder)
+        ):
+            return source
+    return None
 
 
-def check_fitted_run(config: "BatchConfig", subject_id: str) -> FittedMapsInspection:
+def check_fitted_run(
+    config: "BatchConfig", subject_id: str, discovery: FittedDiscovery | None = None
+) -> FittedInputsInspection:
     """
     Refuse an ROI-only run that cannot start, before anything is written.
+
+    Works from ``config.fitted_inputs`` and never globs. A front end that
+    filled them from a fitted-maps folder passes its ``discovery`` too: more
+    than one warp in the folder is then refused as well (ambiguity left the
+    role without a path, which for the warp would otherwise read as "no warp,
+    register"), and the refusal is worded by folder and name pattern.
 
     Raises
     ------
     FittedMapsError
-        No fitted-maps folder was given; the output directory is the folder,
-        inside it, or its parent (the folder is read-only input, and a parent
-        would file the subject's results into the folder itself); the
-        subject's own output folder resolves into it through a symlink; a required
-        file is missing or ambiguous; a map's header fails a check; or the
-        folder has neither a registration warp nor the preprocessed DWI and
+        The output directory is a directory holding a fitted input, inside it,
+        or its parent (every such directory is read-only input, and a parent
+        could file the subject's results into it); the subject's own output
+        folder resolves into one through a symlink; a required role has no
+        path, or was ambiguous in ``discovery``; a map's header fails a check;
+        or there is neither a registration warp nor the preprocessed DWI and
         gradients to compute one from.
     """
-    if not config.fitted_dir:
-        raise FittedMapsError("An ROI-only run needs a fitted-maps folder.")
-
-    if output_enters_fitted_folder(config.output_dir, config.fitted_dir, subject_id):
+    entered = output_enters_fitted_inputs(config.output_dir, config.fitted_inputs, subject_id)
+    if entered is not None and discovery is not None:
         raise FittedMapsError(
             f"The output directory {config.output_dir} would put results into the "
-            f"fitted-maps folder {config.fitted_dir}: it is that folder, inside it, its "
+            f"fitted-maps folder {discovery.folder}: it is that folder, inside it, its "
             "parent, or linked to it. The fitted-maps folder is never written to; choose "
             "an output directory elsewhere."
         )
+    if entered is not None:
+        raise FittedMapsError(
+            f"The output directory {config.output_dir} would put results into "
+            f"{entered}, which holds fitted inputs: it is that folder, inside it, its "
+            "parent, or linked to it. A folder holding fitted inputs is never written to; "
+            "choose an output directory elsewhere."
+        )
 
-    inspection = inspect_fitted_maps(config.fitted_dir, config.alps_method)
-    _require_usable(inspection)
+    inspection = inspect_fitted_inputs(config.fitted_inputs, config.alps_method)
+    _require_usable(inspection, discovery)
     return inspection
 
 
-def import_fitted_maps(state: "PipelineState", log: Callable[[str], None]) -> FittedMapsInspection:
+def import_fitted_maps(
+    state: "PipelineState", log: Callable[[str], None]
+) -> FittedInputsInspection:
     """
-    Copy the fitted maps in ``state.fitted_dir`` into the subject's output folder.
+    Copy the fitted maps in ``state.fitted_inputs`` into the subject's output folder.
 
-    Each map is renamed to ``{subject_id}_{suffix}.nii.gz`` (the paths
-    ``state.setup_output_paths`` resolved). Copy is by protocol, not by folder
-    contents: the ALPS-PAS maps are imported only when the ALPS method needs
-    them, because adaptive placement penalises crossing fibres whenever L2 and
-    L3 exist, and an ALPS-LAB result must not depend on what else the folder
-    happens to hold. For the same reason anything this function could have
-    imported but did not -- left by an earlier run into the same output folder --
-    is removed, along with transformed templates made from an earlier warp.
+    Each map is renamed to ``{subject_id}_{role}.nii.gz`` (the paths
+    ``state.setup_output_paths`` resolved); an uncompressed ``.nii`` source is
+    gzip-compressed on the way, so the copy is what its name says. Copy is by protocol, not by what
+    was selected: the ALPS-PAS maps are imported only when the ALPS method
+    needs them, because adaptive placement penalises crossing fibres whenever
+    L2 and L3 exist, and an ALPS-LAB result must not depend on what else the
+    fitted inputs happen to hold. For the same reason anything this function
+    could have imported but did not -- left by an earlier run into the same
+    output folder -- is removed, along with transformed templates made from an
+    earlier warp.
 
-    When the folder holds a warp, it and the brain mask (when present) are
-    copied too. When it does not, nothing is brought into the registration
-    subfolder: ``state.brain_mask_source`` is pointed at the folder's
-    preprocessed DWI and gradients, which registration reads where they are.
-    The fitted-maps folder itself is only read.
+    When the fitted inputs include a warp, it and the brain mask (when given)
+    are copied too. When they do not, nothing is brought into the registration
+    subfolder: ``state.brain_mask_source`` is pointed at the preprocessed DWI
+    and gradients, which registration reads where they are. Every source path
+    is logged; the directories they are in are only read.
 
     Returns
     -------
-    FittedMapsInspection
+    FittedInputsInspection
         What was imported; ``reuses_warp`` says whether registration must run.
 
     Raises
     ------
     FittedMapsError
-        The folder no longer passes inspection.
+        The fitted inputs no longer pass inspection.
     """
-    inspection = inspect_fitted_maps(state.fitted_dir or "", state.alps_method)
+    inspection = inspect_fitted_inputs(state.fitted_inputs, state.alps_method)
     _require_usable(inspection)
 
-    log(f"Importing fitted maps from {inspection.folder}")
+    log("Importing fitted inputs:")
+    for role, path in inspection.inputs.items():
+        log(f"  {role}: {path}")
 
-    copies = {f.path: getattr(state, _STATE_PATHS[f.suffix]) for f in inspection.files}
+    # Destination -> source: two roles may be given one file, and each still
+    # gets its own copy.
+    copies = {
+        getattr(state, _STATE_PATHS[role]): inspection.inputs[role]
+        for role in map_roles(state.alps_method)
+    }
     if inspection.reuses_warp:
-        copies[inspection.warp.path] = state.inverse_warp_path
+        copies[state.inverse_warp_path] = inspection.inputs[WARP]
         if inspection.brain_mask_path:
-            copies[inspection.brain_mask_path] = state.brain_mask_path
-        elif inspection.brain_mask.status == AMBIGUOUS:
-            log("  More than one brain mask in the folder; none imported")
+            copies[state.brain_mask_path] = inspection.brain_mask_path
     state.brain_mask_source = inspection.brain_mask_source
 
     reg_dir = os.path.dirname(state.inverse_warp_path)
@@ -393,7 +559,7 @@ def import_fitted_maps(state: "PipelineState", log: Callable[[str], None]) -> Fi
 
     importable = [getattr(state, attr) for attr in _STATE_PATHS.values()]
     importable += [state.brain_mask_path, state.inverse_warp_path]
-    stale = [path for path in importable if path not in copies.values()]
+    stale = [path for path in importable if path not in copies]
     stale += glob.glob(
         os.path.join(glob.escape(reg_dir), _TRANSFORMED_GLOB.format(prefix=state.output_prefix))
     )
@@ -402,10 +568,29 @@ def import_fitted_maps(state: "PipelineState", log: Callable[[str], None]) -> Fi
             os.remove(path)
             log(f"  Removed {os.path.basename(path)} left by an earlier run")
 
-    for source, destination in copies.items():
-        shutil.copyfile(source, destination)
+    for destination, source in copies.items():
+        _copy_gzipped(source, destination)
         log(f"  {os.path.basename(source)} -> {os.path.basename(destination)}")
     return inspection
+
+
+def _copy_gzipped(source: str, destination: str) -> None:
+    """
+    Copy ``source`` to ``destination``, a ``.nii.gz`` path, as gzip.
+
+    A source that is gzip already is copied byte for byte; any other (an
+    uncompressed ``.nii``) is compressed on the way. The source is only read.
+    """
+    with open(source, "rb") as src:
+        compressed = src.read(len(_GZIP_MAGIC)) == _GZIP_MAGIC
+        src.seek(0)
+        opened = (
+            open(destination, "wb")
+            if compressed
+            else gzip.open(destination, "wb", compresslevel=_GZIP_LEVEL)
+        )
+        with opened as dst:
+            shutil.copyfileobj(src, dst)
 
 
 def check_tensor_order(tensor_path: str, fa_path: str, mask_path: str | None) -> None:

@@ -1,7 +1,7 @@
 """
 An ROI-only run, driven from the batch route across the ToolRunner seam.
 
-The fitted-maps folder holds small real volumes, so ROI placement and ALPS
+The fitted inputs are small real volumes, so ROI placement and ALPS
 calculation run for real. The only thing faked is the toolchain: every external
 command goes to a recording runner, which stands in for ``applywarp`` by writing
 a transformed template with a few voxels set.
@@ -18,7 +18,7 @@ import pytest
 from dti_alps.processing.batch import BatchRunner
 from dti_alps.processing.config_io import protocol_hash
 from dti_alps.processing.discovery import SubjectFiles
-from dti_alps.processing.fitted_maps import FittedMapsError
+from dti_alps.processing.fitted_maps import FittedMapsError, discover_fitted_inputs
 from dti_alps.processing.messages import Log, Stage
 from dti_alps.processing.registration.fsl import FSLRegistration
 from dti_alps.processing.results_layout import read_alps_csv, read_completion_marker
@@ -145,18 +145,28 @@ def registration_ready(monkeypatch, tmp_path, fsl_present):
     )
 
 
-def run_roi_only(folder, output, **config_overrides):
-    """Run a batch of one from ``folder``; returns (success, state, runner, messages)."""
-    config = BatchConfig(
-        start_from="fitted", fitted_dir=str(folder), output_dir=str(output), **config_overrides
-    )
+def fitted_config(folder, output, **config_overrides) -> BatchConfig:
+    """The run a front end starts from ``folder``: its files, found by the default patterns."""
+    config = BatchConfig(start_from="fitted", output_dir=str(output), **config_overrides)
+    config.fitted_inputs = discover_fitted_inputs(str(folder), config.alps_method).paths
+    return config
+
+
+def run_fitted(config, runner=None):
+    """Run a batch of one from ``config``; returns (success, state, runner, messages)."""
+    source = Path(config.fitted_inputs.get("FA", "")).parent
     state = BatchState(
-        config=config, subjects=[SubjectFiles(folder_path=str(folder), subject_id=SUBJECT)]
+        config=config, subjects=[SubjectFiles(folder_path=str(source), subject_id=SUBJECT)]
     )
-    fake = RegisteringToolRunner()
+    fake = runner or RegisteringToolRunner()
     messages = []
     success = BatchRunner(state, progress_callback=messages.append, runner=fake).run_batch()
     return success, state, fake, messages
+
+
+def run_roi_only(folder, output, **config_overrides):
+    """Run a batch of one from ``folder``; returns (success, state, runner, messages)."""
+    return run_fitted(fitted_config(folder, output, **config_overrides))
 
 
 def logs(messages) -> str:
@@ -304,7 +314,8 @@ class TestRoiOnlyRunReusingAWarp:
         _, _, _, messages = run_roi_only(folder, tmp_path / "out")
 
         text = logs(messages)
-        assert f"Importing fitted maps from {folder}" in text
+        for source in discover_fitted_inputs(str(folder), "ALPS-LAB").paths.values():
+            assert source in text
         assert "Reusing the imported registration warp" in text
 
     def test_a_missing_brain_mask_is_tolerated(self, tmp_path):
@@ -396,13 +407,9 @@ class TestRoiOnlyRunWithoutAWarp:
     def test_a_failed_registration_fails_the_subject(self, tmp_path):
         folder = make_fitted_folder(tmp_path, warp=False)
         output = tmp_path / "out"
-        config = BatchConfig(start_from="fitted", fitted_dir=str(folder), output_dir=str(output))
-        state = BatchState(
-            config=config, subjects=[SubjectFiles(folder_path=str(folder), subject_id=SUBJECT)]
-        )
         fake = RegisteringToolRunner().on(lambda c: Path(c[0]).name == "fnirt", returncode=1)
 
-        success = BatchRunner(state, runner=fake).run_batch()
+        success, state, _, _ = run_fitted(fitted_config(folder, output), fake)
 
         assert success is False
         assert state.results[0].status == "failed"
@@ -415,13 +422,9 @@ class TestRoiOnlyRunWithoutAWarp:
         run_roi_only(with_warp, output)
         earlier_warp = output / SUBJECT / "registration" / f"{SUBJECT}_jhu2subject_warp_coef.nii.gz"
         assert earlier_warp.is_file()
-        config = BatchConfig(start_from="fitted", fitted_dir=str(without), output_dir=str(output))
-        state = BatchState(
-            config=config, subjects=[SubjectFiles(folder_path=str(without), subject_id=SUBJECT)]
-        )
         fake = RegisteringToolRunner().on(lambda c: Path(c[0]).name == "fnirt", returncode=1)
 
-        success = BatchRunner(state, runner=fake).run_batch()
+        success, _, _, _ = run_fitted(fitted_config(without, output), fake)
 
         assert success is False
         assert not earlier_warp.exists()
@@ -515,14 +518,7 @@ class BrainMaskingToolRunner(RegisteringToolRunner):
 
 def run_roi_only_masked(folder, output):
     """``run_roi_only``, with registration making a brain-only mask."""
-    config = BatchConfig(start_from="fitted", fitted_dir=str(folder), output_dir=str(output))
-    state = BatchState(
-        config=config, subjects=[SubjectFiles(folder_path=str(folder), subject_id=SUBJECT)]
-    )
-    fake = BrainMaskingToolRunner()
-    messages = []
-    success = BatchRunner(state, progress_callback=messages.append, runner=fake).run_batch()
-    return success, state, fake, messages
+    return run_fitted(fitted_config(folder, output), BrainMaskingToolRunner())
 
 
 @pytest.mark.usefixtures("fsl_present")
@@ -614,8 +610,8 @@ class TestRefusedBeforeAnythingIsWritten:
         with pytest.raises(FittedMapsError) as refusal:
             run_roi_only(folder, output)
 
-        for pattern in ("*_dwi_preproc.nii.gz", "*_bvecs_preproc", "*_bvals_preproc"):
-            assert pattern in str(refusal.value)
+        for role in ("dwi_preproc", "bvecs_preproc", "bvals_preproc"):
+            assert f"missing: {role}" in str(refusal.value)
         assert not output.exists()
 
     def test_an_incomplete_folder(self, tmp_path):
@@ -649,3 +645,137 @@ class TestRefusedBeforeAnythingIsWritten:
             run_roi_only(folder, output)
 
         assert snapshot(folder) == before
+
+
+def scatter(folder: Path, root: Path) -> dict[str, str]:
+    """
+    Move a fitted-maps folder's files into three directories under ``root``
+    and return them as fitted inputs: FA and the eigen maps stay where they
+    were, the tensor goes to ``tensors/dt/`` and registration's files (the warp
+    and mask, or the preprocessed DWI and gradients) to ``reg/``.
+    """
+    inputs = discover_fitted_inputs(str(folder), "Both").paths
+    for role, path in inputs.items():
+        if role == "tensor":
+            target = root / "tensors" / "dt" / "tensor_mrtrix.nii.gz"
+        elif role in ("FA", "V1", "V2", "V3", "L2", "L3"):
+            continue
+        else:
+            target = root / "reg" / Path(path).name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        Path(path).rename(target)
+        inputs[role] = str(target)
+    return inputs
+
+
+@pytest.mark.usefixtures("registration_ready")
+class TestFittedInputsAcrossDirectories:
+    """No one folder holds the run's input: each role is its own path."""
+
+    @pytest.mark.parametrize("warp", [True, False])
+    def test_the_run_succeeds_and_reads_every_directory_only(self, tmp_path, warp):
+        inputs = scatter(make_fitted_folder(tmp_path, warp=warp), tmp_path)
+        sources = {str(Path(path).parent) for path in inputs.values()}
+        assert len(sources) == 3
+        before = {source: snapshot(Path(source)) for source in sources}
+        output = tmp_path / "out"
+        config = BatchConfig(
+            start_from="fitted", fitted_inputs=inputs, output_dir=str(output), alps_method="Both"
+        )
+
+        success, state, _, messages = run_fitted(config)
+
+        assert success, logs(messages)
+        assert state.results[0].alps_lab_bilateral is not None
+        assert (output / SUBJECT / f"{SUBJECT}_tensor.nii.gz").is_file()
+        assert {source: snapshot(Path(source)) for source in sources} == before
+
+    @pytest.mark.parametrize("warp", [True, False])
+    def test_the_run_log_names_every_source_path(self, tmp_path, warp):
+        inputs = scatter(make_fitted_folder(tmp_path, warp=warp), tmp_path)
+        config = BatchConfig(
+            start_from="fitted",
+            fitted_inputs=inputs,
+            output_dir=str(tmp_path / "out"),
+            alps_method="Both",
+        )
+
+        _, _, _, messages = run_fitted(config)
+
+        text = logs(messages)
+        for path in inputs.values():
+            assert path in text
+
+    def test_output_that_is_the_parent_of_the_tensors_directory_is_refused(self, tmp_path):
+        """Not FA's directory or its parent: the rule holds for every source."""
+        inputs = scatter(make_fitted_folder(tmp_path), tmp_path)
+        output = tmp_path / "tensors"
+        before = snapshot(tmp_path)
+        config = BatchConfig(start_from="fitted", fitted_inputs=inputs, output_dir=str(output))
+
+        with pytest.raises(FittedMapsError, match="output directory"):
+            run_fitted(config)
+
+        assert snapshot(tmp_path) == before
+
+    def test_one_file_given_for_two_roles_is_copied_for_each(self, tmp_path):
+        inputs = scatter(make_fitted_folder(tmp_path), tmp_path)
+        inputs["L3"] = inputs["L2"]
+        output = tmp_path / "out"
+        config = BatchConfig(
+            start_from="fitted", fitted_inputs=inputs, output_dir=str(output), alps_method="Both"
+        )
+
+        success, _, _, messages = run_fitted(config)
+
+        assert success, logs(messages)
+        for role in ("L2", "L3"):
+            assert (output / SUBJECT / f"{SUBJECT}_{role}.nii.gz").is_file()
+
+
+def uncompress(path: str) -> str:
+    """Replace a ``.nii.gz`` file with the same image as an uncompressed ``.nii``."""
+    target = path.removesuffix(".gz")
+    nib.save(nib.load(path), target)
+    Path(path).unlink()
+    return target
+
+
+@pytest.mark.usefixtures("fsl_present")
+class TestUncompressedFittedInputs:
+    """A ``.nii`` source is gzip-compressed on import; the source is only read."""
+
+    def run_with_nii_fa_and_tensor(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        inputs = discover_fitted_inputs(str(folder), "Both").paths
+        for role in ("FA", "tensor"):
+            inputs[role] = uncompress(inputs[role])
+        before = snapshot(folder)
+        output = tmp_path / "out"
+        config = BatchConfig(start_from="fitted", fitted_inputs=inputs, output_dir=str(output))
+        success, state, _, messages = run_fitted(config)
+        return success, state, messages, inputs, before, output / SUBJECT
+
+    def test_the_run_succeeds_and_the_imported_copies_are_gzip_nifti(self, tmp_path):
+        success, state, messages, inputs, _, subject_dir = self.run_with_nii_fa_and_tensor(tmp_path)
+
+        assert success, logs(messages)
+        assert state.results[0].alps_lab_bilateral is not None
+        for role in ("FA", "tensor"):
+            imported = subject_dir / f"{SUBJECT}_{role}.nii.gz"
+            assert imported.read_bytes()[:2] == b"\x1f\x8b"
+            np.testing.assert_array_equal(
+                np.asanyarray(nib.load(imported).dataobj),
+                np.asanyarray(nib.load(inputs[role]).dataobj),
+            )
+
+    def test_the_source_directory_is_byte_identical_afterwards(self, tmp_path):
+        _, _, _, inputs, before, _ = self.run_with_nii_fa_and_tensor(tmp_path)
+
+        assert snapshot(Path(inputs["FA"]).parent) == before
+
+    def test_a_gzip_source_is_still_copied_as_is(self, tmp_path):
+        _, _, _, inputs, _, subject_dir = self.run_with_nii_fa_and_tensor(tmp_path)
+
+        imported = subject_dir / f"{SUBJECT}_V1.nii.gz"
+        assert imported.read_bytes() == Path(inputs["V1"]).read_bytes()

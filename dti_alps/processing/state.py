@@ -107,11 +107,12 @@ class PipelineState:
     json_sidecar_path: str | None = None
 
     # Where the run starts: "raw" (the inputs above) or "fitted" (an ROI-only
-    # run, whose input is the fitted-maps folder).
+    # run, whose input is the fitted inputs: a path for each role, see
+    # fitted_maps.ROLES).
     start_from: str = START_FROM_RAW
-    fitted_dir: str | None = None
+    fitted_inputs: dict[str, str] = field(default_factory=dict)
     # Set by an ROI-only run that must register: the preprocessed DWI and
-    # gradients in the fitted-maps folder, read in place. None means the
+    # gradients among the fitted inputs, read in place. None means the
     # subject's own preprocessing outputs (see brain_mask_inputs).
     brain_mask_source: BrainMaskSource | None = None
 
@@ -322,8 +323,9 @@ class BatchConfig:
     output_dir: str = ""
     output_config: OutputConfig = field(default_factory=OutputConfig)
 
-    # The fitted-maps folder of an ROI-only run. Run placement, like output_dir.
-    fitted_dir: str | None = None
+    # The fitted inputs of an ROI-only run: role -> path (fitted_maps.ROLES).
+    # Run placement, like output_dir.
+    fitted_inputs: dict[str, str] = field(default_factory=dict)
 
     # Staging settings
     staging_enabled: bool = False
