@@ -779,11 +779,8 @@ def validate_data_flags(args: argparse.Namespace) -> str | None:
             if values
         ]
         if modifiers:
-            return (
-                f"{' and '.join(modifiers)} only modif{'ies' if len(modifiers) == 1 else 'y'} "
-                "an ROI-only run: pass --fitted DIR as well"
-            )
-    if args.fitted:
+            return f"{' and '.join(modifiers)} cannot be used without --fitted DIR"
+    else:
         try:
             fitted_overrides(args)
         except ValueError as err:

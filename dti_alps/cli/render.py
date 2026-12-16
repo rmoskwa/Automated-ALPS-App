@@ -138,7 +138,7 @@ def format_fitted_table(
     subject_id: str,
     discovery: "FittedDiscovery",
     output_dir: str,
-    explicit: Collection[str] = (),
+    explicit: Collection[str],
 ) -> list[str]:
     """
     The ``--dry-run`` table of an ROI-only run: every file the run reads and
@@ -167,7 +167,7 @@ def format_fitted_table(
     if discovery.reuses_warp:
         lines.append("    registration: reusing existing warp")
     else:
-        lines.append("    registration: will run (no warp to reuse), reading in place")
+        lines.append("    registration: will run (no warp in the folder), reading in place")
     # Named as CONTEXT.md names them. The four early stages never appear: an
     # ROI-only run has none of them, whatever the protocol says.
     stages = ["ROI placement", "ALPS calculation"]
