@@ -130,7 +130,7 @@ class BatchRunner:
             reverse_pe_path=subject_files.reverse_pe_path,
             # Where the run starts
             start_from=batch_config.start_from,
-            fitted_inputs=dict(batch_config.fitted_inputs),
+            fitted_inputs=dict(subject_files.fitted_inputs),
             # Denoising parameters
             run_denoising=batch_config.run_denoising,
             dwidenoise_options=dict(batch_config.dwidenoise_options),
@@ -187,10 +187,10 @@ class BatchRunner:
             would reject the run, but only after the earlier stages had run.
 
         FittedMapsError
-            If an ROI-only run cannot start: its fitted inputs are
-            incomplete or fail a header check, its output directory would put
-            results into a directory holding one of them, or it was given other than one subject. Also
-            checked before anything is written.
+            If an ROI-only run cannot start: any subject's fitted inputs are
+            incomplete or fail a header check, or the output directory would
+            put any subject's results into a directory holding one of them.
+            Every subject is checked before anything is written.
 
         Returns
         -------
@@ -199,15 +199,13 @@ class BatchRunner:
         """
         # Import here to avoid circular imports
         from .discovery import check_reverse_pe_available, check_unique_subject_ids
-        from .fitted_maps import FittedMapsError, check_fitted_run
+        from .fitted_maps import check_fitted_subjects
         from .pipeline import PipelineRunner
 
         check_unique_subject_ids(self.batch_state.subjects)
         config = self.batch_state.config
         if config.start_from == START_FROM_FITTED:
-            if self.batch_state.total_subjects != 1:
-                raise FittedMapsError("An ROI-only run processes exactly one subject.")
-            check_fitted_run(config, self.batch_state.subjects[0].subject_id)
+            check_fitted_subjects(config, self.batch_state.subjects)
         else:
             check_reverse_pe_available(
                 self.batch_state.subjects, config.rpe_scheme, config.use_synb0

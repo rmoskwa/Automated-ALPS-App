@@ -2990,7 +2990,7 @@ class DTIALPSApplication(QMainWindow):
             # The same refusal the batch route and the CLI make, here so it is a
             # dialog before anything starts rather than a failed worker.
             try:
-                check_fitted_run(batch_state.config, subjects[0].subject_id)
+                check_fitted_run(batch_state.config, subjects[0])
             except FittedMapsError as e:
                 QMessageBox.critical(self, "Validation Error", str(e))
                 self._update_run_button_state()

@@ -950,7 +950,8 @@ class TestFittedRowVisibility:
         form = _fitted_form(alps_method="ALPS-LAB", fitted_rows=rows)
 
         assert fitted_inputs(form) == {"FA": "/maps/FA.nii.gz", "warp": "/reg/warp.nii.gz"}
-        assert build_batch_state(form, []).config.fitted_inputs == fitted_inputs(form)
+        (subject,) = fitted_subjects(form)
+        assert subject.fitted_inputs == fitted_inputs(form)
         assert _paths(form.fitted_rows)["dwi_preproc"] == "/maps/dwi_preproc.nii.gz"
 
 
@@ -961,24 +962,25 @@ class TestFittedStartPointBuild:
         folder = make_folder(tmp_path, suffixes=("FA", "tensor", "V1"))
         form = _fitted_form(folder, alps_method="ALPS-LAB")
 
-        config = build_batch_state(form, []).config
+        (subject,) = fitted_subjects(form)
 
-        assert config.start_from == "fitted"
-        assert config.fitted_inputs == {
+        assert build_batch_state(form, [subject]).config.start_from == "fitted"
+        assert subject.fitted_inputs == {
             "FA": str(folder / "scan7_FA.nii.gz"),
             "tensor": str(folder / "scan7_tensor.nii.gz"),
             "V1": str(folder / "scan7_V1.nii.gz"),
             "warp": str(folder / "registration" / "scan7_jhu2subject_warp_coef.nii.gz"),
         }
 
-    def test_raw_start_point_carries_no_fitted_inputs(self, tmp_path):
-        """Rows kept for the session do not leak into a raw run."""
-        form = FormState(fitted_rows=_discovered(make_folder(tmp_path)), output_dir="/out")
+    def test_the_built_state_keeps_each_subjects_own_fitted_inputs(self, tmp_path):
+        """The mapping is the subject's, not the configuration's (PRD 0031 decision 4)."""
+        form = _fitted_form(make_folder(tmp_path))
+        (subject,) = fitted_subjects(form)
 
-        config = build_batch_state(form, []).config
+        state = build_batch_state(form, [subject])
 
-        assert config.start_from == "raw"
-        assert config.fitted_inputs == {}
+        assert state.subjects == [subject]
+        assert not hasattr(state.config, "fitted_inputs")
 
     def test_staging_is_off_in_a_fitted_run(self):
         """The staging controls are hidden; a value left in them is not applied."""
@@ -1013,9 +1015,11 @@ class TestFittedStartPointBuild:
             start_from="fitted", fitted_dir_raw="/browsed/sub-50", fitted_rows=rows, id_depth=2
         )
 
-        assert fitted_subjects(form) == [
-            SubjectFiles(folder_path="/data/fitted/sub-01/dwi", subject_id="sub-01_dwi")
-        ]
+        (subject,) = fitted_subjects(form)
+        assert (subject.folder_path, subject.subject_id) == (
+            "/data/fitted/sub-01/dwi",
+            "sub-01_dwi",
+        )
 
     def test_no_fa_file_is_no_subject(self, tmp_path):
         folder = make_folder(tmp_path, suffixes=("tensor", "V1"))
@@ -1262,7 +1266,7 @@ class TestFittedStartPointReadiness:
             if ok:
                 try:
                     config = build_batch_state(form, subjects).config
-                    check_fitted_run(config, subjects[0].subject_id)
+                    check_fitted_run(config, subjects[0])
                 except FittedMapsError:
                     ok = False
             assert (_fitted_blockers(form) == []) is _fitted_readiness(form).can_run is ok

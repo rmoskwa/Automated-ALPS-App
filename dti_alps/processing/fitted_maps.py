@@ -15,8 +15,10 @@ things live here, all Qt-free:
   reads in place to build the brain mask. It reads headers, never voxel data,
   and never globs.
 * :func:`check_fitted_run` is the refusal both front ends reach before anything
-  is written: incomplete fitted inputs, a failed header check, or an output
-  directory that would put results into a directory a selected file is in.
+  is written: one subject's incomplete fitted inputs, a failed header check, or
+  an output directory that would put results into a directory a selected file
+  is in. :func:`check_fitted_subjects` is the batch route's: that refusal for
+  every subject, and no subject's results in another subject's inputs.
 * :func:`import_fitted_maps` copies the maps into a subject's output folder under
   the pipeline's own names, so the result is indistinguishable from the results
   folder of a run that started from raw DWI.
@@ -32,7 +34,7 @@ import glob
 import gzip
 import os
 import shutil
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -44,6 +46,7 @@ from . import results_layout
 from .state import BrainMaskSource
 
 if TYPE_CHECKING:
+    from .discovery import SubjectFiles
     from .state import BatchConfig, PipelineState
 
 FOUND = "found"
@@ -459,12 +462,13 @@ def output_enters_fitted_inputs(
 
 
 def check_fitted_run(
-    config: "BatchConfig", subject_id: str, discovery: FittedDiscovery | None = None
+    config: "BatchConfig", subject: "SubjectFiles", discovery: FittedDiscovery | None = None
 ) -> FittedInputsInspection:
     """
-    Refuse an ROI-only run that cannot start, before anything is written.
+    Refuse an ROI-only run that cannot start for ``subject``, before anything is written.
 
-    Works from ``config.fitted_inputs`` and never globs. A front end that
+    Works from ``subject.fitted_inputs`` and never globs; a run of several
+    subjects asks once for each. A front end that
     filled them from a fitted-maps folder passes its ``discovery`` too: more
     than one warp in the folder is then refused as well (ambiguity left the
     role without a path, which for the warp would otherwise read as "no warp,
@@ -481,7 +485,8 @@ def check_fitted_run(
         or there is neither a registration warp nor the preprocessed DWI and
         gradients to compute one from.
     """
-    entered = output_enters_fitted_inputs(config.output_dir, config.fitted_inputs, subject_id)
+    inputs = subject.fitted_inputs
+    entered = output_enters_fitted_inputs(config.output_dir, inputs, subject.subject_id)
     if entered is not None and discovery is not None:
         raise FittedMapsError(
             f"The output directory {config.output_dir} would put results into the "
@@ -497,9 +502,46 @@ def check_fitted_run(
             "choose an output directory elsewhere."
         )
 
-    inspection = inspect_fitted_inputs(config.fitted_inputs, config.alps_method)
+    inspection = inspect_fitted_inputs(inputs, config.alps_method)
     _require_usable(inspection, discovery)
     return inspection
+
+
+def check_fitted_subjects(config: "BatchConfig", subjects: Sequence["SubjectFiles"]) -> None:
+    """
+    Refuse an ROI-only run over ``subjects`` that cannot start, before anything is written.
+
+    :func:`check_fitted_run` for every subject, each against its own fitted
+    inputs, and then across subjects: no subject's output folder may resolve,
+    through a symlink, into a directory holding another subject's fitted inputs.
+
+    Raises
+    ------
+    FittedMapsError
+        Any subject is refused by :func:`check_fitted_run`, or one subject's
+        results would be put into a directory holding another's fitted inputs.
+    """
+    for subject in subjects:
+        check_fitted_run(config, subject)
+
+    if not config.output_dir:
+        return
+    output = os.path.realpath(config.output_dir)
+    output_folders = {
+        s.subject_id: os.path.realpath(os.path.join(output, s.subject_id)) for s in subjects
+    }
+    for subject in subjects:
+        for source in source_directories(subject.fitted_inputs):
+            folder = os.path.realpath(source)
+            for subject_id, output_folder in output_folders.items():
+                if os.path.commonpath([folder, output_folder]) == folder:
+                    raise FittedMapsError(
+                        f"The output directory {config.output_dir} would put the results of "
+                        f"{subject_id} into {source}, which holds fitted inputs of "
+                        f"{subject.subject_id}: {subject_id}'s output folder is linked to it. "
+                        "A folder holding fitted inputs is never written to; choose an "
+                        "output directory elsewhere."
+                    )
 
 
 def import_fitted_maps(

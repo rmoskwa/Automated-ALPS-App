@@ -475,10 +475,10 @@ def fitted_subjects(form_state: FormState) -> list[SubjectFiles]:
 
     The twin of the discovered subject list on the raw start point, so the
     adapter hands one list to every function here whichever start point is
-    chosen. The subject carries no DWI -- its inputs are the fitted inputs, which
-    the engine's inspection answers for -- and its id comes from the directory
-    the FA file is in, through the same ID-depth rule discovery uses (PRD 0030
-    decision 8).
+    chosen. The subject carries no DWI -- its inputs are its own fitted inputs
+    (:func:`fitted_inputs`, PRD 0031 decision 4), which the engine's inspection
+    answers for -- and its id comes from the directory the FA file is in,
+    through the same ID-depth rule discovery uses (PRD 0030 decision 8).
     """
     fa_path = _fitted_row(form_state, "FA").path
     if not fa_path:
@@ -486,7 +486,9 @@ def fitted_subjects(form_state: FormState) -> list[SubjectFiles]:
     folder = os.path.dirname(fa_path)
     return [
         SubjectFiles(
-            folder_path=folder, subject_id=subject_id_from_path(folder, form_state.id_depth)
+            folder_path=folder,
+            subject_id=subject_id_from_path(folder, form_state.id_depth),
+            fitted_inputs=fitted_inputs(form_state),
         )
     ]
 
@@ -625,8 +627,9 @@ def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> Ba
 
     On the fitted start point the protocol fields are written exactly as on the
     raw one (early-stage values are inert but still hashed); only run placement
-    differs: the fitted inputs (:func:`fitted_inputs`) are carried, and staging
-    is off because an ROI-only run has no raw inputs to stage.
+    differs: staging is off because an ROI-only run has no raw inputs to stage.
+    The fitted inputs are not in the configuration: each subject carries its
+    own (:func:`fitted_subjects`).
     """
     from_fitted = is_fitted(form_state)
     readout_time = resolve_readout_time(
@@ -669,7 +672,6 @@ def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> Ba
         staging_enabled=form_state.staging_enabled and not from_fitted,
         staging_dir=form_state.staging_dir_raw or None,
         start_from=form_state.start_from,
-        fitted_inputs=fitted_inputs(form_state) if from_fitted else {},
     )
 
     return BatchState(config=batch_config, subjects=list(subjects))
