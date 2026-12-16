@@ -325,7 +325,7 @@ def scattered_inputs(tmp_path, warp=True, method_roles=LAB_SUFFIXES + PAS_SUFFIX
 class TestRunRoles:
     """run_roles(): which roles a run reads (PRD 0030 decision 3)."""
 
-    def test_with_a_warp_the_brain_mask_is_read_and_the_preprocessed_dwi_is_not(self):
+    def test_with_warp_reuse_the_warp_and_brain_mask_are_read_and_the_dwi_is_not(self):
         assert run_roles("ALPS-LAB", reuses_warp=True) == (
             "FA",
             "tensor",
@@ -334,12 +334,11 @@ class TestRunRoles:
             "brain_mask",
         )
 
-    def test_without_a_warp_the_preprocessed_dwi_is_read_and_no_mask(self):
+    def test_without_warp_reuse_the_preprocessed_dwi_is_read_and_no_warp_or_mask(self):
         assert run_roles("ALPS-LAB", reuses_warp=False) == (
             "FA",
             "tensor",
             "V1",
-            "warp",
             "dwi_preproc",
             "bvecs_preproc",
             "bvals_preproc",
