@@ -80,7 +80,8 @@ The engine has two, and neither is a client of the other.
   tensor is rewritten into MRtrix order as it is imported, so the results folder holds
   one order whatever the source. The tensor-order check then refuses a tensor whose
   declared order is wrong. Part of the protocol (`tensor_order`), since it says what
-  the data is; a run from raw DWI ignores it.
+  the data is; a run from raw DWI ignores it. The CLI sets it with
+  `--tensor-order mrtrix|fsl`, which wins over the protocol file's.
 - **Warp reuse** — the one choice, for the whole run, of whether each subject's
   registration warp is read from its fitted inputs (registration skipped, and a
   missing warp is a folder issue) or made by registration for every subject.
