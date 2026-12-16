@@ -23,6 +23,7 @@ from dti_alps.processing.fitted_maps import (
     discover_fitted_inputs,
     inspect_fitted_inputs,
     output_enters_fitted_inputs,
+    run_roles,
 )
 from dti_alps.processing.state import BatchConfig
 
@@ -318,6 +319,42 @@ def scattered_inputs(tmp_path, warp=True, method_roles=LAB_SUFFIXES + PAS_SUFFIX
         (reg / name).write_bytes(b"")
         inputs[role] = str(reg / name)
     return inputs
+
+
+class TestRunRoles:
+    """run_roles(): which roles a run reads (PRD 0030 decision 3)."""
+
+    def test_with_a_warp_the_brain_mask_is_read_and_the_preprocessed_dwi_is_not(self):
+        assert run_roles("ALPS-LAB", reuses_warp=True) == (
+            "FA",
+            "tensor",
+            "V1",
+            "warp",
+            "brain_mask",
+        )
+
+    def test_without_a_warp_the_preprocessed_dwi_is_read_and_no_mask(self):
+        assert run_roles("ALPS-LAB", reuses_warp=False) == (
+            "FA",
+            "tensor",
+            "V1",
+            "warp",
+            "dwi_preproc",
+            "bvecs_preproc",
+            "bvals_preproc",
+        )
+
+    @pytest.mark.parametrize("method", ["ALPS-PAS", "Both"])
+    def test_the_pas_maps_are_read_only_when_the_method_computes_alps_pas(self, method):
+        assert run_roles(method, reuses_warp=True)[:7] == (
+            "FA",
+            "tensor",
+            "V1",
+            "L2",
+            "L3",
+            "V2",
+            "V3",
+        )
 
 
 class TestInspection:

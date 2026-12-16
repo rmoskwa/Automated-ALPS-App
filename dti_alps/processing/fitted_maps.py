@@ -63,6 +63,9 @@ BRAIN_MASK = "brain_mask"
 # preprocessed DWI and its gradients.
 _REGISTRATION_INPUTS = ("dwi_preproc", "bvecs_preproc", "bvals_preproc")
 
+#: The roles a run can go without: no warp means registration runs.
+OPTIONAL_ROLES = (WARP, BRAIN_MASK)
+
 #: Every role a fitted input can fill, in report order.
 ROLES: tuple[str, ...] = (*_STATE_PATHS, WARP, BRAIN_MASK, *_REGISTRATION_INPUTS)
 
@@ -106,6 +109,19 @@ def map_roles(alps_method: str) -> tuple[str, ...]:
     if alps_method in _PAS_METHODS:
         return (*_ALWAYS, *_PAS_ONLY)
     return tuple(_ALWAYS)
+
+
+def run_roles(alps_method: str, reuses_warp: bool) -> tuple[str, ...]:
+    """
+    The roles a run using ``alps_method`` reads, in report order.
+
+    The maps the method needs and the warp, always. With a warp to reuse, the
+    brain mask too; without one, the preprocessed DWI and gradients that
+    registration reads instead, and no brain mask. Everything but the warp and
+    the brain mask (:data:`OPTIONAL_ROLES`) is required.
+    """
+    registration = (BRAIN_MASK,) if reuses_warp else _REGISTRATION_INPUTS
+    return (*map_roles(alps_method), WARP, *registration)
 
 
 @dataclass(frozen=True)
@@ -341,16 +357,11 @@ def inspect_fitted_inputs(inputs: Mapping[str, str], alps_method: str) -> Fitted
     Works from the paths alone and never globs. Never raises.
     """
     given = {role: inputs[role] for role in ROLES if inputs.get(role)}
-    required = list(map_roles(alps_method))
-    if WARP in given:
-        read = [*required, WARP, BRAIN_MASK]
-    else:
-        required += _REGISTRATION_INPUTS
-        read = required
+    read = run_roles(alps_method, reuses_warp=WARP in given)
     used = {role: given[role] for role in read if role in given}
     return FittedInputsInspection(
         inputs=used,
-        missing=tuple(role for role in required if role not in given),
+        missing=tuple(r for r in read if r not in given and r not in OPTIONAL_ROLES),
         header_problems=_check_headers(used),
     )
 

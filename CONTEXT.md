@@ -164,7 +164,8 @@ The artifact the engine writes and the viewer/reports read. Owned by
     and its `paths` are the mapping a front end passes on.
     `inspect_fitted_inputs(inputs, alps_method)`, `check_fitted_run` (the refusal
     before anything is written) and `import_fitted_maps` work from the mapping
-    alone. A `warp` path means the warp is reused. The output directory may not
+    alone. `run_roles(alps_method, reuses_warp)` is the one home of which roles a
+    run reads (PRD 0030 decision 3). A `warp` path means the warp is reused. The output directory may not
     be, be inside, or be the parent of any directory holding a fitted input, and
     the import logs every source path.
 
@@ -295,18 +296,24 @@ The typed protocol a background worker sends to a front end. Produced in `proces
       `NAV_ROI`, `NAV_OUTPUT_SETUP`) naming *where to send the user* without importing a widget;
       the adapter maps each to its page. `NAV_NONE` means no page fixes it, so the row
       is plain text, not a link.
-  - **Start point in the form** — `FormState.start_from` plus `fitted_dir_raw`. On the
-    fitted start point the subject list is `fitted_subjects(form_state)` (the one
-    folder, named by the ID-depth rule), and the subject conditions are answered by a
-    **FittedStart** the adapter passes in, like `missing_tools`: the engine's
-    discovery of the folder (default name patterns), its inspection of the fitted
-    inputs discovery found, and its output-refusal answer. Those fitted inputs are
-    what `build_batch_state` puts in the batch config. Each missing or ambiguous
-    file and each failed header check is its own Blocker targeting Data Input;
-    conditions of stages that will not run (readout, reverse PE, synB0 folder) never
-    block. `fitted_checklist`, `hidden_pages` and `preflight_query` are the other
-    decisions the adapter delegates. The selector is never persisted: the app opens
-    on raw DWI every launch.
+  - **Start point in the form** — `FormState.start_from` plus `fitted_rows`: one
+    **FittedRow** per role (its path, whether it was **picked by hand** or
+    discovered, and the matches of an ambiguous discovery). The adapter holds the rows
+    for the session and changes them only through `merge_discovery` (after the engine
+    searched the fitted-maps folder), `pick_fitted_file` and `clear_fitted_row`:
+    rows picked by hand win, discovery fills the rest, and clearing a row hands it
+    back to discovery. `visible_fitted_roles` is the engine's `run_roles` asked with
+    the form's ALPS method and whether the warp row holds a file; `fitted_inputs`
+    (what `build_batch_state` puts in the batch config) is the visible rows' paths,
+    so a hidden row is kept but never read. The subject list is
+    `fitted_subjects(form_state)`: the FA row's directory, named by the ID-depth
+    rule. A **FittedStart** the adapter passes in, like `missing_tools`, carries the
+    engine's inspection of those fitted inputs and its output-refusal answer. Each
+    missing or ambiguous role and each failed header check is its own Blocker
+    targeting Data Input; conditions of stages that will not run (readout, reverse
+    PE, synB0 folder) never block. `fitted_row_views`, `hidden_pages` and
+    `preflight_query` are the other decisions the adapter delegates. The selector
+    is never persisted: the app opens on raw DWI every launch.
 
 ## Preflight
 
