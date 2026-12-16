@@ -473,6 +473,137 @@ class TestTensorOrder:
         assert "sub-01_FA.nii.gz" in logs(messages)
 
 
+# The brain inside the grid; every ROI centre lies in it.
+BRAIN = (slice(2, 18), slice(2, 18), slice(2, 10))
+
+
+def brain_mask() -> np.ndarray:
+    mask = np.zeros(GRID)
+    mask[BRAIN] = 1
+    return mask
+
+
+def add_noisy_background(folder, prefix="scan7"):
+    """
+    Make the FA map unmasked, as ``tensor2metric`` writes it without ``-mask``.
+
+    Outside the brain the fit is to noise: FA is high and the diagonal components
+    take either sign, in most of the grid's voxels.
+    """
+    outside = brain_mask() == 0
+    fa_path = folder / f"{prefix}_FA.nii.gz"
+    fa = nib.load(fa_path).get_fdata()
+    fa[outside] = 0.9
+    save_image(fa_path, fa)
+
+    tensor_path = folder / f"{prefix}_tensor.nii.gz"
+    tensor = nib.load(tensor_path).get_fdata()
+    noise = np.random.default_rng(1).uniform(-1e-4, 1e-4, tensor.shape)
+    tensor[outside] = noise[outside]
+    save_image(tensor_path, tensor)
+
+
+class BrainMaskingToolRunner(RegisteringToolRunner):
+    """``dwi2mask`` writes a mask of the brain alone, not of the whole grid."""
+
+    def run(self, cmd, *, on_line=None, cancel_check=None):
+        result = super().run(cmd, on_line=on_line, cancel_check=cancel_check)
+        if Path(cmd[0]).name == "dwi2mask":
+            save_image(cmd[2], brain_mask())
+        return result
+
+
+def run_roi_only_masked(folder, output):
+    """``run_roi_only``, with registration making a brain-only mask."""
+    config = BatchConfig(start_from="fitted", fitted_dir=str(folder), output_dir=str(output))
+    state = BatchState(
+        config=config, subjects=[SubjectFiles(folder_path=str(folder), subject_id=SUBJECT)]
+    )
+    fake = BrainMaskingToolRunner()
+    messages = []
+    success = BatchRunner(state, progress_callback=messages.append, runner=fake).run_batch()
+    return success, state, fake, messages
+
+
+@pytest.mark.usefixtures("fsl_present")
+class TestTensorOrderInsideTheBrainMask:
+    """The check looks at the brain, not at every voxel an unmasked FA map calls tissue."""
+
+    def test_an_unmasked_fa_map_passes_with_the_imported_mask(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        save_image(folder / "registration" / "scan7_brain_mask.nii.gz", brain_mask())
+        add_noisy_background(folder)
+
+        success, state, _, messages = run_roi_only(folder, tmp_path / "out")
+
+        assert success, logs(messages)
+        assert state.results[0].status == "completed"
+
+    def test_an_fsl_order_tensor_still_fails_inside_the_imported_mask(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        save_image(folder / "registration" / "scan7_brain_mask.nii.gz", brain_mask())
+        tensor = folder / "scan7_tensor.nii.gz"
+        save_image(tensor, nib.load(tensor).get_fdata()[..., FSL_ORDER])
+        add_noisy_background(folder)
+
+        success, _, fake, messages = run_roi_only(folder, tmp_path / "out")
+
+        assert success is False
+        assert "FSL component order" in logs(messages)
+        assert fake.calls == []
+
+    def test_a_mask_on_another_grid_fails_the_subject_by_name(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        save_image(folder / "registration" / "scan7_brain_mask.nii.gz", np.ones((4, 4, 4)))
+
+        success, _, fake, messages = run_roi_only(folder, tmp_path / "out")
+
+        assert success is False
+        assert "sub-01_brain_mask.nii.gz" in logs(messages)
+        assert fake.calls == []
+
+    def test_without_a_mask_the_check_falls_back_to_fa_alone(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        (folder / "registration" / "scan7_brain_mask.nii.gz").unlink()
+        tensor = folder / "scan7_tensor.nii.gz"
+        save_image(tensor, nib.load(tensor).get_fdata()[..., FSL_ORDER])
+
+        success, _, _, messages = run_roi_only(folder, tmp_path / "out")
+
+        assert success is False
+        assert "no brain mask" in logs(messages)
+        assert "FSL component order" in logs(messages)
+
+
+@pytest.mark.usefixtures("registration_ready")
+class TestTensorOrderAfterRegistration:
+    """Without a warp, the mask is registration's, so the check runs after it."""
+
+    def test_an_unmasked_fa_map_passes_with_the_registration_mask(self, tmp_path):
+        folder = make_fitted_folder(tmp_path, warp=False)
+        add_noisy_background(folder)
+
+        success, state, _, messages = run_roi_only_masked(folder, tmp_path / "out")
+
+        assert success, logs(messages)
+        assert state.results[0].status == "completed"
+
+    def test_an_fsl_order_tensor_fails_before_roi_placement(self, tmp_path):
+        folder = make_fitted_folder(tmp_path, warp=False)
+        tensor = folder / "scan7_tensor.nii.gz"
+        save_image(tensor, nib.load(tensor).get_fdata()[..., FSL_ORDER])
+        add_noisy_background(folder)
+
+        success, state, fake, messages = run_roi_only_masked(folder, tmp_path / "out")
+
+        assert success is False
+        assert state.results[0].status == "failed"
+        assert "FSL component order" in logs(messages)
+        tools = [Path(cmd[0]).name for cmd in fake.calls]
+        assert "dwi2mask" in tools
+        assert "applywarp" not in tools
+
+
 class TestRefusedBeforeAnythingIsWritten:
     def test_neither_a_warp_nor_the_dwi(self, tmp_path):
         folder = make_fitted_folder(tmp_path, warp=False)

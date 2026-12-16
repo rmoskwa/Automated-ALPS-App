@@ -769,10 +769,12 @@ class PipelineRunner:
         Execute an ROI-only run: import the fitted maps, then place and calculate.
 
         Denoising, Gibbs ringing removal, preprocessing and DTI fitting never
-        run. The imported tensor must be in MRtrix component order; one that
-        is not fails the subject here, before any stage. Registration runs
-        only when the import brought no warp with it, building its brain mask
-        from the preprocessed DWI where it lies in the fitted-maps folder. The
+        run. Registration runs only when the import brought no warp with it,
+        building its brain mask from the preprocessed DWI where it lies in the
+        fitted-maps folder. The tensor must then be in MRtrix component order;
+        one that is not fails the subject before ROI placement. The check looks
+        inside the brain mask -- imported with the warp, or made by
+        registration -- so it waits for registration when there is one. The
         import is not a stage: it reports through ``Log`` alone, and so does
         the tensor-order check.
 
@@ -789,12 +791,6 @@ class PipelineRunner:
             self._log(f"ERROR: could not import the fitted maps: {e}")
             return False
 
-        try:
-            check_tensor_order(self.state.tensor_path, self.state.fa_path)
-        except FittedMapsError as e:
-            self._log(f"ERROR: {e}")
-            return False
-
         if self.cancelled:
             return False
 
@@ -806,6 +802,18 @@ class PipelineRunner:
                 return False
             if self.cancelled:
                 return False
+
+        mask_path = self.state.brain_mask_path
+        if not (mask_path and os.path.isfile(mask_path)):
+            mask_path = None
+            self._log(
+                "The fitted-maps folder has no brain mask; tensor order checked inside FA alone"
+            )
+        try:
+            check_tensor_order(self.state.tensor_path, self.state.fa_path, mask_path)
+        except (FittedMapsError, OSError) as e:
+            self._log(f"ERROR: {e}")
+            return False
 
         if not self.run_roi_placement():
             return False

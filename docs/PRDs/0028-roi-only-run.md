@@ -89,10 +89,14 @@ One subject at a time.
     taking the first.
 17. **Header checks** when the folder is chosen: all maps share one grid, the tensor has 6
     volumes, each `_V*` has 3.
-18. **Tensor-order check** at run start: inside FA > 0.2, volumes 1 and 2 must be positive
-    and of the same magnitude as volume 0. An FSL-order tensor holds Dxy and Dxz there, and
-    would otherwise give wrong ALPS-LAB values without an error. A failure is a subject
-    failure with a message naming the cause.
+18. **Tensor-order check** before ROI placement: inside the brain mask where FA > 0.2,
+    volumes 1 and 2 must be positive and of the same magnitude as volume 0. An FSL-order
+    tensor holds Dxy and Dxz there, and would otherwise give wrong ALPS-LAB values without
+    an error. A failure is a subject failure with a message naming the cause. The mask is
+    the one imported with the warp, or the one registration makes, so without a warp the
+    check runs after registration. FA alone is not enough: `tensor2metric` without `-mask`
+    writes high FA over the background noise, where the diagonal takes either sign. A
+    folder with a warp and no mask is checked inside FA > 0.2 alone, and says so.
 
 Checks 16 and 17, and every missing required file, are Run blockers targeting Data Input in
 the GUI, and an error before anything is written in the CLI.
