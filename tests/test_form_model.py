@@ -26,6 +26,7 @@ from dti_alps.gui.form_model import (
     FittedRowView,
     FittedStart,
     FormState,
+    MatchCounter,
     OptionState,
     Readiness,
     RoiShape,
@@ -40,6 +41,7 @@ from dti_alps.gui.form_model import (
     fitted_folder_inputs,
     fitted_folder_views,
     fitted_inputs,
+    fitted_match_counters,
     fitted_row_views,
     fitted_subjects,
     folder_selected_after_add,
@@ -1731,6 +1733,70 @@ class TestSelectedFolderTable:
 
         assert (views["FA"].path, views["FA"].detail) == (f"{a}/scan7_FA.nii.gz", "picked by hand")
         assert views["tensor"].path == f"{a}/scan7_tensor.nii.gz"
+
+
+def _counts(form: FormState) -> dict[str, str]:
+    return {role: counter.text for role, counter in fitted_match_counters(form).items()}
+
+
+class TestFittedMatchCounters:
+    """The N/M counter beside each name pattern (PRD 0031 decision 13)."""
+
+    def test_n_counts_the_folders_where_the_pattern_matches_exactly_one_file(self, tmp_path):
+        a, b = _study(tmp_path, "a", "b")
+        (c,) = _study(tmp_path, "c", suffixes=("FA", "tensor", "V1", "L2", "L3", "V2"))
+        save_map(tmp_path / "study" / "b" / "other_V3.nii.gz")
+
+        counters = fitted_match_counters(_list_form([a, b, c], reuse_warp=True))
+
+        assert counters["FA"] == MatchCounter("FA", matched=3, folders=3)
+        assert counters["V3"] == MatchCounter("V3", matched=1, folders=3)
+        assert counters["V3"].text == "1/3"
+
+    @pytest.mark.parametrize("count", [0, 1])
+    def test_no_counter_below_two_folders(self, tmp_path, count):
+        folders = _study(tmp_path, "a", "b")[:count]
+
+        assert fitted_match_counters(_list_form(folders, reuse_warp=True)) == {}
+
+    def test_no_counter_on_a_row_the_run_does_not_read(self, tmp_path):
+        folders = _study(tmp_path, "a", "b")
+
+        reusing = fitted_match_counters(_list_form(folders, reuse_warp=True))
+        registering = fitted_match_counters(_list_form(folders, reuse_warp=False))
+        lab = fitted_match_counters(_list_form(folders, alps_method="ALPS-LAB", reuse_warp=True))
+
+        assert list(reusing) == ["FA", "tensor", "V1", "L2", "L3", "V2", "V3", "warp", "brain_mask"]
+        assert list(registering) == [
+            "FA", "tensor", "V1", "L2", "L3", "V2", "V3",
+            "dwi_preproc", "bvecs_preproc", "bvals_preproc",
+        ]  # fmt: skip
+        assert list(lab) == ["FA", "tensor", "V1", "warp", "brain_mask"]
+
+    def test_a_counter_is_incomplete_when_a_folder_misses_the_pattern(self, tmp_path):
+        (a,) = _study(tmp_path, "a")
+        (b,) = _study(tmp_path, "b", suffixes=("FA", "tensor"))
+
+        counters = fitted_match_counters(_list_form([a, b], alps_method="ALPS-LAB"))
+
+        assert {role: c.incomplete for role, c in counters.items()} == {
+            "FA": False,
+            "tensor": False,
+            "V1": True,
+            "dwi_preproc": True,
+            "bvecs_preproc": True,
+            "bvals_preproc": True,
+        }
+
+    def test_header_problems_leave_every_counter_full(self, tmp_path):
+        """They belong to the folder, which is amber while every counter reads M/M."""
+        (a,) = _study(tmp_path, "a", warp=False)
+        (b,) = _study(tmp_path, "b", warp=False)
+        save_map(tmp_path / "study" / "b" / "scan7_FA.nii.gz", grid=(9, 9, 9))
+        form = _list_form([a, b])
+
+        assert _statuses(form) == ["OK", "header mismatch"]
+        assert set(_counts(form).values()) == {"2/2"}
 
 
 class TestPreflightQuery:

@@ -863,6 +863,42 @@ def fitted_folder_views(
     ]
 
 
+@dataclass(frozen=True)
+class MatchCounter:
+    """
+    The N/M counter beside one role's name pattern: in ``matched`` of the
+    ``folders`` listed, the pattern matches exactly one file.
+    """
+
+    role: str
+    matched: int
+    folders: int
+
+    @property
+    def text(self) -> str:
+        return f"{self.matched}/{self.folders}"
+
+    @property
+    def incomplete(self) -> bool:
+        """True when the pattern misses in some folder: the counter needs attention."""
+        return self.matched < self.folders
+
+
+def fitted_match_counters(form_state: FormState) -> dict[str, MatchCounter]:
+    """The N/M counter of each name pattern, by role (PRD 0031 decision 13)."""
+    folders = form_state.fitted_folders
+    if not has_several_folders(form_state):
+        return {}
+    return {
+        role: MatchCounter(
+            role,
+            sum(1 for folder in folders if role in folder.discovery.paths),
+            len(folders),
+        )
+        for role in read_fitted_roles(form_state)
+    }
+
+
 def folder_selected_after_add(form_state: FormState, fitted: FittedStart | None = None) -> int:
     """
     The list position to select once an Add is checked: the first folder with

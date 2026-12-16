@@ -131,6 +131,7 @@ from .form_model import (
     fitted_folder_inputs,
     fitted_folder_views,
     fitted_inputs,
+    fitted_match_counters,
     fitted_row_views,
     fitted_subjects,
     folder_selected_after_add,
@@ -220,13 +221,18 @@ _FITTED_STATUS_BENEATH = (AMBIGUOUS, CHECK_PROBLEM)
 (
     _FITTED_COL_LABEL,
     _FITTED_COL_PATTERN,
+    _FITTED_COL_COUNTER,
     _FITTED_COL_RULE,
     _FITTED_COL_FILE,
     _FITTED_COL_BROWSE,
     _FITTED_COL_CLEAR,
     _FITTED_COL_STATUS,
-) = range(7)
+) = range(8)
 _FITTED_PATTERN_WIDTH = 210
+# A name pattern's N/M match counter: amber like a to-do while some folder
+# misses the pattern, muted once every folder matches.
+_COUNTER_INCOMPLETE_COLOR = _STRIP_TODO_COLOR
+_COUNTER_COMPLETE_COLOR = _STRIP_RUNNING_COLOR
 _FITTED_STATUS_WIDTH = 150
 # One height for every row, whatever its status says.
 _FITTED_ROW_HEIGHT = 26
@@ -385,11 +391,13 @@ class _FittedRowWidgets:
     The widgets of one fitted-input row on Data Input.
 
     ``status`` is the status column's cell and ``detail`` the line beneath the
-    row, hidden unless the row needs a decision.
+    row, hidden unless the row needs a decision. ``counter`` is the name
+    pattern's N/M match counter, shown only when ``form_model`` gives one.
     """
 
     label: QLabel
     pattern: QLineEdit
+    counter: QLabel
     edit: QLineEdit
     browse: QPushButton
     clear: QPushButton
@@ -1313,6 +1321,12 @@ class DTIALPSApplication(QMainWindow):
         )
         pattern.editingFinished.connect(lambda r=role: self._on_fitted_pattern_edited(r))
         grid.addWidget(pattern, grid_row, _FITTED_COL_PATTERN)
+        counter = QLabel()
+        counter.setToolTip(
+            "In how many of the listed folders this name pattern matches exactly one file."
+        )
+        counter.setVisible(False)
+        grid.addWidget(counter, grid_row, _FITTED_COL_COUNTER)
         edit = QLineEdit()
         edit.editingFinished.connect(lambda r=role: self._on_fitted_path_edited(r))
         grid.addWidget(edit, grid_row, _FITTED_COL_FILE)
@@ -1341,7 +1355,7 @@ class DTIALPSApplication(QMainWindow):
         )
 
         self.fitted_row_widgets[role] = _FittedRowWidgets(
-            label, pattern, edit, browse, clear, status, detail
+            label, pattern, counter, edit, browse, clear, status, detail
         )
 
     def _fitted_row_path(self, role: str) -> str:
@@ -1519,7 +1533,15 @@ class DTIALPSApplication(QMainWindow):
         self.fitted_subject_label.setText(subject_text)
         by_hand = can_pick_fitted_by_hand(form_state)
         views = {view.role: view for view in fitted_row_views(form_state, fitted)}
+        counters = fitted_match_counters(form_state)
         for role, widgets in self.fitted_row_widgets.items():
+            match_counter = counters.get(role)
+            widgets.counter.setVisible(match_counter is not None)
+            if match_counter is not None:
+                widgets.counter.setText(match_counter.text)
+                incomplete = match_counter.incomplete
+                color = _COUNTER_INCOMPLETE_COLOR if incomplete else _COUNTER_COMPLETE_COLOR
+                widgets.counter.setStyleSheet(f"color: {color};")
             view = views.get(role)
             for widget in widgets.row:
                 widget.setVisible(view is not None)
