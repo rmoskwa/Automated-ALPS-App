@@ -23,10 +23,12 @@ things live here, all Qt-free:
   every subject, and no subject's results in another subject's inputs.
 * :func:`import_fitted_maps` copies the maps into a subject's output folder under
   the pipeline's own names, so the result is indistinguishable from the results
-  folder of a run that started from raw DWI.
+  folder of a run that started from raw DWI. A tensor in FSL component order is
+  rewritten into MRtrix order on the way.
 * :func:`check_tensor_order` reads the imported tensor inside the brain mask and
   refuses one whose volumes are not in MRtrix component order, which would
-  otherwise give wrong ALPS-LAB values without an error.
+  otherwise give wrong ALPS-LAB values without an error: a tensor whose order
+  was declared wrongly.
 
 A name pattern that matches more than one file is ambiguous and refused, never
 resolved by taking the first.
@@ -45,6 +47,12 @@ import numpy as np
 from nibabel.filebasedimages import ImageFileError
 
 from . import results_layout
+from .constants import (
+    FSL_TO_MRTRIX_VOLUMES,
+    TENSOR_COMPONENTS,
+    TENSOR_ORDER_FSL,
+    TENSOR_ORDER_MRTRIX,
+)
 from .state import BrainMaskSource
 
 if TYPE_CHECKING:
@@ -584,7 +592,10 @@ def import_fitted_maps(
 
     Each map is renamed to ``{subject_id}_{role}.nii.gz`` (the paths
     ``state.setup_output_paths`` resolved); an uncompressed ``.nii`` source is
-    gzip-compressed on the way, so the copy is what its name says. Copy is by protocol, not by what
+    gzip-compressed on the way, so the copy is what its name says. A tensor
+    whose ``state.tensor_order`` is FSL is not copied but rewritten, its volumes
+    put into MRtrix component order, so everything after the import reads one
+    order. Copy is by protocol, not by what
     was selected: the ALPS-PAS maps are imported only when the ALPS method
     needs them, because adaptive placement penalises crossing fibres whenever
     L2 and L3 exist, and an ALPS-LAB result must not depend on what else the
@@ -642,10 +653,30 @@ def import_fitted_maps(
             os.remove(path)
             log(f"  Removed {os.path.basename(path)} left by an earlier run")
 
+    reordered = state.tensor_path if state.tensor_order == TENSOR_ORDER_FSL else None
     for destination, source in copies.items():
-        _copy_gzipped(source, destination)
-        log(f"  {os.path.basename(source)} -> {os.path.basename(destination)}")
+        if destination == reordered:
+            _write_mrtrix_order(source, destination)
+            log(
+                f"  {os.path.basename(source)} -> {os.path.basename(destination)} "
+                "(FSL component order rewritten into MRtrix order)"
+            )
+        else:
+            _copy_gzipped(source, destination)
+            log(f"  {os.path.basename(source)} -> {os.path.basename(destination)}")
     return inspection
+
+
+def _write_mrtrix_order(source: str, destination: str) -> None:
+    """
+    Write the FSL-ordered tensor ``source`` to ``destination`` in MRtrix order.
+
+    Only the order of the six volumes changes: the voxel values, data type,
+    affine and the rest of the header are the source's. The source is only read.
+    """
+    image = nib.load(source)
+    data = np.asanyarray(image.dataobj)[..., list(FSL_TO_MRTRIX_VOLUMES)]
+    nib.save(nib.Nifti1Image(data, image.affine, image.header), destination)
 
 
 def _copy_gzipped(source: str, destination: str) -> None:
@@ -667,9 +698,19 @@ def _copy_gzipped(source: str, destination: str) -> None:
             shutil.copyfileobj(src, dst)
 
 
-def check_tensor_order(tensor_path: str, fa_path: str, mask_path: str | None) -> None:
+def check_tensor_order(
+    tensor_path: str,
+    fa_path: str,
+    mask_path: str | None,
+    declared: str = TENSOR_ORDER_MRTRIX,
+) -> None:
     """
     Refuse a tensor whose volumes are not in MRtrix component order.
+
+    ``tensor_path`` is the imported tensor, and ``declared`` the order its
+    source was said to be in: an FSL-ordered source has been rewritten into
+    MRtrix order already, so a refusal means the declaration was wrong, and the
+    message names the other order.
 
     MRtrix writes D11, D22, D33, D12, D13, D23, so volumes 0, 1 and 2 are the
     diagonal: positive, and of one magnitude. FSL writes Dxx, Dxy, Dxz, Dyy,
@@ -687,7 +728,8 @@ def check_tensor_order(tensor_path: str, fa_path: str, mask_path: str | None) ->
     ------
     FittedMapsError
         Volume 0, 1 or 2 does not look like a diagonal component, and the
-        message names FSL component order as the likely cause; or the FA map
+        message names the order other than ``declared`` as the likely cause;
+        or the FA map
         is not a single volume, or the mask is not one volume on the FA map's
         grid, so there is no one region to look inside.
     """
@@ -726,9 +768,24 @@ def check_tensor_order(tensor_path: str, fa_path: str, mask_path: str | None) ->
         f"volume {v} is positive in {positive[v]:.0%} of voxels, median {medians[v]:.2e}"
         for v in range(3)
     )
+    mrtrix = ", ".join(TENSOR_COMPONENTS[TENSOR_ORDER_MRTRIX])
+    fsl = ", ".join(TENSOR_COMPONENTS[TENSOR_ORDER_FSL])
+    if declared == TENSOR_ORDER_FSL:
+        what = (
+            f"was declared to be in FSL component order ({fsl}), but rewritten into MRtrix "
+            f"order ({mrtrix}) it does not look like a tensor."
+        )
+        cause = (
+            "The likely cause is a tensor in MRtrix component order already: "
+            "choose MRtrix3 tensor order and run again."
+        )
+    else:
+        what = f"is not in MRtrix component order ({mrtrix})."
+        cause = (
+            f"The likely cause is FSL component order ({fsl}): "
+            "choose FSL tensor order and run again."
+        )
     raise FittedMapsError(
-        f"{os.path.basename(tensor_path)} is not in MRtrix component order (D11, D22, D33, "
-        f"D12, D13, D23). Inside {region}, volumes 1 and 2 should be positive "
-        f"and of the same magnitude as volume 0, but {found}. The likely cause is FSL "
-        "component order (Dxx, Dxy, Dxz, Dyy, Dyz, Dzz), which an ROI-only run cannot read."
+        f"{os.path.basename(tensor_path)} {what} Inside {region}, volumes 1 and 2 should be "
+        f"positive and of the same magnitude as volume 0, but {found}. {cause}"
     )

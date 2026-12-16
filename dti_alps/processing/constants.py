@@ -53,6 +53,25 @@ START_FROM_RAW = "raw"
 START_FROM_FITTED = "fitted"
 START_FROM_OPTIONS = [START_FROM_RAW, START_FROM_FITTED]
 
+# The component order of an ROI-only run's fitted tensor: the closed vocabulary
+# ``tensor_order`` is drawn from, and its default. MRtrix (``dwi2tensor``)
+# writes D11, D22, D33, D12, D13, D23; FSL (``dtifit``) writes Dxx, Dxy, Dxz,
+# Dyy, Dyz, Dzz. The pipeline reads MRtrix order only, so an FSL-ordered tensor
+# is rewritten into it on import. A run from raw DWI fits its own tensor and
+# ignores the setting.
+TENSOR_ORDER_MRTRIX = "mrtrix"
+TENSOR_ORDER_FSL = "fsl"
+TENSOR_ORDERS = [TENSOR_ORDER_MRTRIX, TENSOR_ORDER_FSL]
+DEFAULT_TENSOR_ORDER = TENSOR_ORDER_MRTRIX
+# Each order's six components, volume by volume.
+TENSOR_COMPONENTS = {
+    TENSOR_ORDER_MRTRIX: ("D11", "D22", "D33", "D12", "D13", "D23"),
+    TENSOR_ORDER_FSL: ("Dxx", "Dxy", "Dxz", "Dyy", "Dyz", "Dzz"),
+}
+# The FSL volume each MRtrix volume is taken from: MRtrix volume k is FSL
+# volume FSL_TO_MRTRIX_VOLUMES[k].
+FSL_TO_MRTRIX_VOLUMES = (0, 3, 5, 1, 2, 4)
+
 # ROI placement method: the closed vocabulary ``adaptive_roi_placement`` is drawn
 # from, and its default. The default lives here rather than in ``gui/config.py``
 # because all three consumers -- BatchConfig, PipelineState, and the GUI form --

@@ -131,6 +131,7 @@ class BatchRunner:
             # Where the run starts
             start_from=batch_config.start_from,
             fitted_inputs=dict(subject_files.fitted_inputs),
+            tensor_order=batch_config.tensor_order,
             # Denoising parameters
             run_denoising=batch_config.run_denoising,
             dwidenoise_options=dict(batch_config.dwidenoise_options),

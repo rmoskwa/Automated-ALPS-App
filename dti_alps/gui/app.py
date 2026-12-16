@@ -191,6 +191,22 @@ _STRIP_RUNNING_COLOR = "#666666"  # muted — see Console
 _START_FROM_DEFAULT_LABEL = next(
     label for label, value in config.START_FROM_LABELS.items() if value == config.START_FROM_RAW
 )
+_TENSOR_ORDER_DEFAULT_LABEL = next(
+    label
+    for label, value in config.TENSOR_ORDER_LABELS.items()
+    if value == config.TENSOR_ORDER_MRTRIX
+)
+# Beneath the tensor-order switch: a preview of the chosen order, volume by volume.
+_TENSOR_ORDER_PREVIEWS = {
+    config.TENSOR_ORDER_MRTRIX: (
+        f"Volumes 0-5: {', '.join(config.TENSOR_COMPONENTS[config.TENSOR_ORDER_MRTRIX])}"
+        " (MRtrix3 dwi2tensor). Read as it is."
+    ),
+    config.TENSOR_ORDER_FSL: (
+        f"Volumes 0-5: {', '.join(config.TENSOR_COMPONENTS[config.TENSOR_ORDER_FSL])}"
+        " (FSL dtifit). Rewritten into MRtrix3 order when imported; the source is only read."
+    ),
+}
 
 # Fitted-input row status -> (marker, colour). The wording and the status come
 # from ``form_model.fitted_row_views``; a row that blocks Run takes the strip's
@@ -242,7 +258,7 @@ _FITTED_MAP_ROLES = map_roles(METHOD_BOTH)
 _FITTED_SECTIONS = (
     (
         "Maps",
-        "Tensor in MRtrix component order (D11, D22, D33, D12, D13, D23), not FSL dtifit order.",
+        "The tensor is read in the component order chosen above.",
         _FITTED_MAP_ROLES,
     ),
     (
@@ -545,6 +561,11 @@ class DTIALPSApplication(QMainWindow):
         """The selector's start point, as the protocol's ``start_from`` value."""
         return config.START_FROM_LABELS[self._combo("start_from_choice", _START_FROM_DEFAULT_LABEL)]
 
+    def _tensor_order(self) -> str:
+        """The tensor-order switch, as the protocol's ``tensor_order`` value."""
+        label = self._combo("tensor_order_choice", _TENSOR_ORDER_DEFAULT_LABEL)
+        return config.TENSOR_ORDER_LABELS[label]
+
     def _form_state(self) -> FormState:
         """
         Snapshot the Qt form widgets into a tk-free ``FormState``.
@@ -603,6 +624,7 @@ class DTIALPSApplication(QMainWindow):
             fitted_rows=self.fitted_rows,
             selected_fitted_folder=self.selected_fitted_folder,
             reuse_warp=self._checked("reuse_warp_check", False),
+            tensor_order=self._tensor_order(),
             fitted_patterns=self.fitted_patterns,
             id_depth=self.id_depth_spin.value(),
             roi_shapes=tuple(self.roi_shapes),
@@ -1236,6 +1258,25 @@ class DTIALPSApplication(QMainWindow):
         self.reuse_warp_check.toggled.connect(lambda: self._recheck_fitted_folders(roles=()))
         box.addWidget(self.reuse_warp_check)
 
+        # Tensor order: one choice for the whole run, the order every
+        # subject's tensor was written in.
+        order_row = QHBoxLayout()
+        order_row.addWidget(QLabel("Tensor order:"))
+        self.tensor_order_choice = _SegmentedChoice(list(config.TENSOR_ORDER_LABELS))
+        self.tensor_order_choice.setToolTip(
+            "The order of the tensor's six volumes.\n"
+            "MRtrix3 tensor order: as dwi2tensor writes it.\n"
+            "FSL tensor order: as dtifit writes it (the *_tensor file of dtifit --save_tensor)."
+        )
+        self.tensor_order_choice.currentTextChanged.connect(self._on_tensor_order_change)
+        order_row.addWidget(self.tensor_order_choice, stretch=1)
+        box.addLayout(order_row)
+        self.tensor_order_preview = QLabel()
+        self.tensor_order_preview.setWordWrap(True)
+        self.tensor_order_preview.setStyleSheet("color: gray;")
+        box.addWidget(self.tensor_order_preview)
+        self.tensor_order_choice.setCurrentText(_TENSOR_ORDER_DEFAULT_LABEL)
+
         box.addWidget(_hline())
 
         # One grid for every row, so the columns line up. Every role's row is
@@ -1481,6 +1522,10 @@ class DTIALPSApplication(QMainWindow):
             self._update_run_button_state()
         else:
             self._clear_fitted_row(role)
+
+    def _on_tensor_order_change(self, _label: str = "") -> None:
+        """Preview the chosen tensor order beneath the switch."""
+        self.tensor_order_preview.setText(_TENSOR_ORDER_PREVIEWS[self._tensor_order()])
 
     def _on_start_from_change(self):
         """Swap Data Input's input section and the sidebar for the chosen start point."""

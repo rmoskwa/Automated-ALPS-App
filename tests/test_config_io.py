@@ -284,6 +284,19 @@ class TestRoiShapesAreValidated:
         with pytest.raises(ProtocolError, match="start_from"):
             read_protocol(path)
 
+    def test_unknown_tensor_order_is_rejected(self, tmp_path):
+        path = tmp_path / "protocol.json"
+        path.write_text(json.dumps({"tensor_order": "dtifit"}))
+
+        with pytest.raises(ProtocolError, match="tensor_order"):
+            read_protocol(path)
+
+    def test_tensor_order_round_trips(self, tmp_path):
+        path = tmp_path / "protocol.json"
+        write_protocol(path, BatchConfig(start_from="fitted", tensor_order="fsl"))
+
+        assert read_protocol(path).tensor_order == "fsl"
+
     def test_roi_shapes_must_be_a_list(self, tmp_path):
         with pytest.raises(ProtocolError, match="roi_shapes"):
             self._read(tmp_path, {"type": "sphere", "radius": 2.5})
@@ -371,6 +384,11 @@ class TestProtocolHash:
     def test_where_the_run_starts_changes_the_hash(self):
         assert protocol_hash(BatchConfig(start_from="raw")) != protocol_hash(
             BatchConfig(start_from="fitted")
+        )
+
+    def test_the_tensor_order_changes_the_hash(self):
+        assert protocol_hash(BatchConfig(tensor_order="mrtrix")) != protocol_hash(
+            BatchConfig(tensor_order="fsl")
         )
 
     def test_hash_survives_the_file_round_trip(self, tmp_path):

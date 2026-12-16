@@ -45,7 +45,7 @@ from dataclasses import fields, is_dataclass
 from pathlib import Path
 from typing import Any
 
-from .constants import ROI_SHAPE_SIZES, START_FROM_OPTIONS, AdaptiveSearchConfig
+from .constants import ROI_SHAPE_SIZES, START_FROM_OPTIONS, TENSOR_ORDERS, AdaptiveSearchConfig
 from .state import BatchConfig, OutputConfig
 
 # The schema version written into every protocol file. Bumped only for a change
@@ -91,6 +91,7 @@ PROTOCOL_FIELDS = frozenset(
         "adaptive_search",
         "output_config",
         "start_from",
+        "tensor_order",
     }
 )
 
@@ -233,6 +234,11 @@ def read_protocol(path: str | Path, base: BatchConfig | None = None) -> BatchCon
             raise ProtocolError(
                 f"Protocol file {path}: 'start_from' must be one of "
                 f"{', '.join(START_FROM_OPTIONS)}, got {json.dumps(value)}"
+            )
+        elif key == "tensor_order" and value not in TENSOR_ORDERS:
+            raise ProtocolError(
+                f"Protocol file {path}: 'tensor_order' must be one of "
+                f"{', '.join(TENSOR_ORDERS)}, got {json.dumps(value)}"
             )
         values[key] = value
 

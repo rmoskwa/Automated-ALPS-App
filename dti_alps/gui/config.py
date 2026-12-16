@@ -21,9 +21,12 @@ from ..processing.constants import (  # noqa: F401
     ROI_SHAPE_SIZES,
     START_FROM_FITTED,
     START_FROM_RAW,
+    TENSOR_COMPONENTS,
     TENSOR_DXX_INDEX,
     TENSOR_DYY_INDEX,
     TENSOR_DZZ_INDEX,
+    TENSOR_ORDER_FSL,
+    TENSOR_ORDER_MRTRIX,
     AdaptiveSearchConfig,
 )
 
@@ -93,6 +96,12 @@ FITTED_HIDDEN_PAGES = frozenset(
 START_FROM_LABELS = {
     "Raw DWI": START_FROM_RAW,
     "Fitted maps (ROI-only)": START_FROM_FITTED,
+}
+
+# The fitted-inputs "Tensor order" switch: label -> the protocol's ``tensor_order``.
+TENSOR_ORDER_LABELS = {
+    "MRtrix3 tensor order": TENSOR_ORDER_MRTRIX,
+    "FSL tensor order": TENSOR_ORDER_FSL,
 }
 
 # CLI option definitions for dwidenoise
