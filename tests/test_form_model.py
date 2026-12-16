@@ -28,6 +28,7 @@ from dti_alps.gui.form_model import (
     clear_fitted_row,
     compute_blockers,
     compute_readiness,
+    custom_fitted_patterns,
     fitted_inputs,
     fitted_row_views,
     fitted_subjects,
@@ -35,7 +36,9 @@ from dti_alps.gui.form_model import (
     merge_discovery,
     pick_fitted_file,
     preflight_query,
+    remembered_fitted_patterns,
     visible_fitted_roles,
+    with_fitted_pattern,
 )
 from dti_alps.processing.config_io import (
     PROTOCOL_FIELDS,
@@ -52,6 +55,7 @@ from dti_alps.processing.constants import (
 )
 from dti_alps.processing.discovery import SubjectFiles
 from dti_alps.processing.fitted_maps import (
+    DEFAULT_PATTERNS,
     ROLES,
     FittedMapsError,
     check_fitted_run,
@@ -690,6 +694,12 @@ def _discovered(folder, rows=EMPTY_FITTED_ROWS) -> tuple[FittedRow, ...]:
     return merge_discovery(rows, discover_fitted_inputs(str(folder), "Both"))
 
 
+def _pattern_edited(folder, rows, role, pattern) -> tuple[FittedRow, ...]:
+    """The rows after ``role``'s name pattern was edited, as the adapter merges them."""
+    discovery = discover_fitted_inputs(str(folder), "Both", {role: pattern})
+    return merge_discovery(rows, discovery, roles=(role,))
+
+
 def _fitted_form(folder="", **overrides) -> FormState:
     """A form on the fitted start point whose rows a Browse to ``folder`` filled."""
     overrides.setdefault("output_dir", "/out")
@@ -779,6 +789,96 @@ class TestFittedRowMerge:
         rows = pick_fitted_file(_discovered(folder), "warp", "/elsewhere/warp.nii.gz")
 
         assert _paths(merge_discovery(rows, None)) == {"warp": "/elsewhere/warp.nii.gz"}
+
+
+class TestFittedPatternEdit:
+    """Editing one role's name pattern re-runs discovery for that role alone (PRD 0030)."""
+
+    def test_only_the_edited_roles_row_takes_the_new_discovery(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
+        rows = _discovered(folder)
+        save_map(folder / "scan7_fractional.nii.gz")
+        (folder / "scan7_tensor.nii.gz").unlink()
+
+        rows = _pattern_edited(folder, rows, "FA", "*_fractional.nii.gz")
+
+        assert _row(rows, "FA") == FittedRow("FA", str(folder / "scan7_fractional.nii.gz"))
+        # The tensor is gone from the folder, but its row was not looked for again.
+        assert _row(rows, "tensor").path == str(folder / "scan7_tensor.nii.gz")
+
+    def test_a_hand_picked_row_is_left_alone_by_its_own_pattern_edit(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
+        save_map(folder / "scan7_fractional.nii.gz")
+        rows = pick_fitted_file(_discovered(folder), "FA", "/elsewhere/my_FA.nii.gz")
+
+        rows = _pattern_edited(folder, rows, "FA", "*_fractional.nii.gz")
+
+        assert _row(rows, "FA") == FittedRow("FA", "/elsewhere/my_FA.nii.gz", picked=True)
+
+    def test_a_pattern_that_matches_nothing_empties_a_discovered_row(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
+
+        rows = _pattern_edited(folder, _discovered(folder), "FA", "dti_FA.nii.gz")
+
+        assert _row(rows, "FA") == FittedRow("FA")
+
+    def test_the_default_patterns_are_the_engines(self):
+        assert FormState().fitted_patterns == DEFAULT_PATTERNS
+        assert list(FormState().fitted_patterns) == list(ROLES)
+
+    def test_an_edit_changes_that_roles_pattern_only(self):
+        patterns = with_fitted_pattern(FormState().fitted_patterns, "FA", " dti_FA.nii.gz ")
+
+        assert patterns == {**DEFAULT_PATTERNS, "FA": "dti_FA.nii.gz"}
+
+    def test_a_blanked_pattern_goes_back_to_its_default(self):
+        patterns = with_fitted_pattern(DEFAULT_PATTERNS, "FA", "dti_FA.nii.gz")
+
+        assert with_fitted_pattern(patterns, "FA", "  ") == DEFAULT_PATTERNS
+
+    def test_a_missing_row_names_its_own_pattern(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
+        patterns = with_fitted_pattern(DEFAULT_PATTERNS, "FA", "dti_FA.nii.gz")
+        form = _fitted_form(
+            folder,
+            fitted_rows=_pattern_edited(folder, _discovered(folder), "FA", "dti_FA.nii.gz"),
+            fitted_patterns=patterns,
+        )
+
+        assert fitted_row_views(form)[0].detail == "no dti_FA.nii.gz in the fitted-maps folder"
+
+    def test_patterns_reach_neither_the_protocol_file_nor_its_hash(self, tmp_path):
+        folder = make_folder(tmp_path)
+        custom = with_fitted_pattern(DEFAULT_PATTERNS, "FA", "*_fractional.nii.gz")
+        default_config = build_batch_state(_fitted_form(folder), []).config
+        custom_config = build_batch_state(_fitted_form(folder, fitted_patterns=custom), []).config
+        path = tmp_path / "protocol.json"
+
+        write_protocol(path, custom_config)
+
+        assert "fractional" not in path.read_text()
+        assert "pattern" not in path.read_text()
+        assert protocol_hash(custom_config) == protocol_hash(default_config)
+
+
+class TestRememberedFittedPatterns:
+    """Name patterns are a remembered preference (PRD 0030 decision 10)."""
+
+    def test_only_patterns_that_differ_from_the_default_are_worth_remembering(self):
+        patterns = with_fitted_pattern(DEFAULT_PATTERNS, "tensor", "dti_tensor.nii")
+
+        assert custom_fitted_patterns(patterns) == {"tensor": "dti_tensor.nii"}
+        assert custom_fitted_patterns(DEFAULT_PATTERNS) == {}
+
+    def test_remembered_patterns_overlay_the_defaults(self):
+        patterns = remembered_fitted_patterns({"tensor": "dti_tensor.nii"})
+
+        assert patterns == {**DEFAULT_PATTERNS, "tensor": "dti_tensor.nii"}
+
+    def test_what_is_not_a_pattern_for_a_known_role_is_ignored(self):
+        saved = {"tensor": "", "V1": None, "V2": 3, "no_such_role": "*.nii.gz"}
+
+        assert remembered_fitted_patterns(saved) == DEFAULT_PATTERNS
 
 
 class TestFittedRowVisibility:

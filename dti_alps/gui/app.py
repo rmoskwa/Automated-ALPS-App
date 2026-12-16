@@ -66,6 +66,7 @@ from ..processing.discovery import (
 )
 from ..processing.fitted_maps import (
     AMBIGUOUS,
+    DEFAULT_PATTERNS,
     FOUND,
     MISSING,
     ROLES,
@@ -123,7 +124,9 @@ from .form_model import (
     merge_discovery,
     pick_fitted_file,
     preflight_query,
+    with_fitted_pattern,
 )
+from .pattern_settings import load_fitted_patterns, open_settings, save_fitted_patterns
 from .report_model import (
     FolderScan,
     QualityReportModel,
@@ -274,6 +277,7 @@ class _FittedRowWidgets:
     """The widgets of one fitted-input row on Data Input."""
 
     container: QWidget
+    pattern: QLineEdit
     edit: QLineEdit
     marker: QLabel
     detail: QLabel
@@ -370,6 +374,10 @@ class DTIALPSApplication(QMainWindow):
         # The fitted-maps folder discovery last searched: the folder field's
         # text only once it has been acted on, never mid-edit.
         self.fitted_dir_searched = ""
+        # Each role's name pattern (PRD 0030 decision 10): the one preference
+        # remembered between launches, loaded here and saved on every change.
+        self._settings = open_settings()
+        self.fitted_patterns: dict[str, str] = load_fitted_patterns(self._settings)
         # Output-retention checkboxes, populated in region (c-ii).
         self.output_option_checks: dict[str, QWidget] = {}
 
@@ -457,6 +465,7 @@ class DTIALPSApplication(QMainWindow):
             start_from=self._start_from(),
             fitted_dir_raw=self.fitted_dir_searched,
             fitted_rows=self.fitted_rows,
+            fitted_patterns=self.fitted_patterns,
             id_depth=self.id_depth_spin.value(),
             roi_shapes=tuple(self.roi_shapes),
             output_flags=output_flags,
@@ -977,10 +986,12 @@ class DTIALPSApplication(QMainWindow):
         box = QVBoxLayout(group)
 
         instructions = QLabel(
-            "Browse to one subject's folder of DTI-fitting output to fill the rows below "
-            "by the pipeline's own file names (*_FA.nii.gz, *_tensor.nii.gz, ...), or pick "
-            "any file by hand with its own Browse. A file picked by hand is kept when the "
-            "folder changes; Clear empties a row until the next folder Browse or Re-check. "
+            "Browse to one subject's folder of DTI-fitting output to fill the rows below, "
+            "each by its name pattern (*_FA.nii.gz, *_tensor.nii.gz, ...), or pick any file "
+            "by hand with its own Browse. Edit a pattern when your files are named another "
+            "way (*_fractional.nii.gz, dti_FA.nii); patterns are remembered between "
+            "launches. A file picked by hand is kept when the folder or its pattern "
+            "changes; Clear empties a row until the next folder Browse or Re-check. "
             "The tensor must be in MRtrix component order (D11, D22, D33, D12, D13, D23); "
             "FSL dtifit order is not read. With a registration warp, registration is "
             "skipped; without one (clear the row to drop it) registration runs, and needs "
@@ -1022,6 +1033,12 @@ class DTIALPSApplication(QMainWindow):
         id_row.addWidget(self.fitted_id_depth_spin)
         box.addLayout(id_row)
 
+        reset = QLabel('<a href="#">Reset patterns to defaults</a>')
+        reset.setToolTip("Put every row's name pattern back to the pipeline's own file name.")
+        reset.setContentsMargins(146, 0, 0, 0)
+        reset.linkActivated.connect(lambda _: self._set_fitted_patterns(dict(DEFAULT_PATTERNS)))
+        box.addWidget(reset)
+
         # Every role's row is built once; ``_refresh_fitted_panel`` shows the
         # ones the run reads. They scroll, since ALPS-PAS without a warp shows ten.
         rows = QWidget()
@@ -1039,7 +1056,7 @@ class DTIALPSApplication(QMainWindow):
         return group
 
     def _build_fitted_row(self, role: str) -> QWidget:
-        """One role's row: label, path field, Browse, Clear, status; detail beneath."""
+        """One role's row: label, name pattern, path, Browse, Clear, status; detail beneath."""
         container = QWidget()
         outer = QVBoxLayout(container)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -1049,6 +1066,15 @@ class DTIALPSApplication(QMainWindow):
         label = QLabel(f"{ROLE_LABELS[role]}:")
         label.setFixedWidth(140)
         line.addWidget(label)
+        pattern = QLineEdit(self.fitted_patterns[role])
+        pattern.setFixedWidth(230)
+        pattern.setPlaceholderText(DEFAULT_PATTERNS[role])
+        pattern.setToolTip(
+            "Name pattern: the file name looked for in the fitted-maps folder, as a glob "
+            "relative to it (* matches anything). Emptied, it goes back to its default."
+        )
+        pattern.editingFinished.connect(lambda r=role: self._on_fitted_pattern_edited(r))
+        line.addWidget(pattern)
         edit = QLineEdit()
         edit.editingFinished.connect(lambda r=role: self._on_fitted_path_edited(r))
         line.addWidget(edit, stretch=1)
@@ -1071,7 +1097,7 @@ class DTIALPSApplication(QMainWindow):
         detail.setContentsMargins(146, 0, 0, 0)
         outer.addWidget(detail)
 
-        self.fitted_row_widgets[role] = _FittedRowWidgets(container, edit, marker, detail)
+        self.fitted_row_widgets[role] = _FittedRowWidgets(container, pattern, edit, marker, detail)
         return container
 
     def _fitted_row_path(self, role: str) -> str:
@@ -1088,9 +1114,38 @@ class DTIALPSApplication(QMainWindow):
         folder = self.fitted_dir_edit.text().strip()
         self.fitted_dir_searched = _typed_path(folder) if folder else ""
         discovery = (
-            discover_fitted_inputs(self.fitted_dir_searched, METHOD_BOTH) if folder else None
+            discover_fitted_inputs(self.fitted_dir_searched, METHOD_BOTH, self.fitted_patterns)
+            if folder
+            else None
         )
         self.fitted_rows = merge_discovery(self.fitted_rows, discovery)
+        self._update_run_button_state()
+
+    def _on_fitted_pattern_edited(self, role: str) -> None:
+        """Take a name pattern typed into a row; a blanked one goes back to its default."""
+        text = self.fitted_row_widgets[role].pattern.text()
+        self._set_fitted_patterns(with_fitted_pattern(self.fitted_patterns, role, text))
+
+    def _set_fitted_patterns(self, patterns: dict[str, str]) -> None:
+        """
+        Adopt ``patterns``, remember them, and search again for each role whose
+        pattern changed.
+
+        Only those roles: a row cleared to drop its file stays empty, and one
+        picked by hand is ``form_model.merge_discovery``'s to keep. The folder
+        searched is the one discovery last searched, not a half-typed field.
+        """
+        changed = [role for role in ROLES if patterns[role] != self.fitted_patterns[role]]
+        self.fitted_patterns = patterns
+        for role, widgets in self.fitted_row_widgets.items():
+            if widgets.pattern.text() != patterns[role]:
+                widgets.pattern.setText(patterns[role])
+        if not changed:
+            return
+        save_fitted_patterns(self._settings, patterns)
+        if self.fitted_dir_searched:
+            discovery = discover_fitted_inputs(self.fitted_dir_searched, METHOD_BOTH, patterns)
+            self.fitted_rows = merge_discovery(self.fitted_rows, discovery, roles=changed)
         self._update_run_button_state()
 
     def _browse_fitted_dir(self) -> None:

@@ -22,7 +22,7 @@ results of ``processing.fitted_maps``, the toolkit-free ``gui.config`` constants
 """
 
 import os
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ..processing.constants import (
@@ -206,7 +206,9 @@ def clear_fitted_row(rows: tuple[FittedRow, ...], role: str) -> tuple[FittedRow,
 
 
 def merge_discovery(
-    rows: tuple[FittedRow, ...], discovery: FittedDiscovery | None
+    rows: tuple[FittedRow, ...],
+    discovery: FittedDiscovery | None,
+    roles: Collection[str] | None = None,
 ) -> tuple[FittedRow, ...]:
     """
     ``rows`` after discovery searched the fitted-maps folder (PRD 0030 decision 9).
@@ -216,11 +218,14 @@ def merge_discovery(
     missing, and nothing plus the matches when ambiguous. A role ``discovery``
     did not look for keeps its row. ``None`` means there is no folder to
     search, which empties every row not picked by hand.
+
+    ``roles`` narrows the merge to those roles, every other row kept as it is:
+    an edit to one role's name pattern is a new search for that role alone.
     """
     looked_for = {item.role: item for item in discovery.files} if discovery else {}
 
     def merged(row: FittedRow) -> FittedRow:
-        if row.picked:
+        if row.picked or (roles is not None and row.role not in roles):
             return row
         if discovery is None:
             return FittedRow(row.role)
@@ -231,6 +236,45 @@ def merge_discovery(
         return FittedRow(row.role, item.path or "", matches=matches)
 
     return tuple(merged(row) for row in rows)
+
+
+def with_fitted_pattern(patterns: Mapping[str, str], role: str, text: str) -> dict[str, str]:
+    """
+    ``patterns`` with ``role``'s name pattern set to what the user typed.
+
+    A blanked field goes back to the role's default: an empty glob would match
+    the fitted-maps folder itself.
+    """
+    return {**patterns, role: text.strip() or DEFAULT_PATTERNS[role]}
+
+
+def custom_fitted_patterns(patterns: Mapping[str, str]) -> dict[str, str]:
+    """
+    The name patterns worth remembering: those that differ from their default.
+
+    A default is never stored, so a role the user has not customised follows
+    the engine's default if that ever changes.
+    """
+    return {
+        role: patterns[role]
+        for role in ROLES
+        if patterns.get(role, DEFAULT_PATTERNS[role]) != DEFAULT_PATTERNS[role]
+    }
+
+
+def remembered_fitted_patterns(saved: Mapping[str, object]) -> dict[str, str]:
+    """
+    The name patterns a launch starts with: the defaults, overlaid with ``saved``.
+
+    ``saved`` is whatever the settings store handed back, so anything in it
+    that is not a non-blank pattern for a known role is ignored.
+    """
+    patterns = dict(DEFAULT_PATTERNS)
+    for role in ROLES:
+        value = saved.get(role)
+        if isinstance(value, str) and value.strip():
+            patterns[role] = value.strip()
+    return patterns
 
 
 @dataclass(frozen=True)
@@ -298,6 +342,9 @@ class FormState:
     start_from: str = START_FROM_RAW
     fitted_dir_raw: str = ""
     fitted_rows: tuple[FittedRow, ...] = EMPTY_FITTED_ROWS
+    # Each role's name pattern (PRD 0030 decision 2), the glob discovery looks
+    # for it under. A user preference: never part of the run or the protocol.
+    fitted_patterns: Mapping[str, str] = field(default_factory=lambda: dict(DEFAULT_PATTERNS))
     id_depth: int = DEFAULT_ID_DEPTH
     # The ROI shapes list, in insertion order — the order the run processes.
     roi_shapes: tuple[RoiShape, ...] = DEFAULT_ROI_SHAPES
@@ -509,7 +556,10 @@ def fitted_row_views(
         elif role in OPTIONAL_ROLES:
             status, detail = CHECK_NOTE, "optional"
         elif searched:
-            status, detail = MISSING, f"no {DEFAULT_PATTERNS[role]} in the fitted-maps folder"
+            status, detail = (
+                MISSING,
+                f"no {form_state.fitted_patterns[role]} in the fitted-maps folder",
+            )
         else:
             status, detail = MISSING, "no file chosen"
         return FittedRowView(role, ROLE_LABELS[role], row.path, status, detail)
