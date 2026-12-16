@@ -15,9 +15,9 @@ Four things live here, all Qt-free:
 * :func:`import_fitted_maps` copies the maps into a subject's output folder under
   the pipeline's own names, so the result is indistinguishable from the results
   folder of a run that started from raw DWI.
-* :func:`check_tensor_order` reads the imported tensor and refuses one whose
-  volumes are not in MRtrix component order, which would otherwise give wrong
-  ALPS-LAB values without an error.
+* :func:`check_tensor_order` reads the imported tensor inside the brain mask and
+  refuses one whose volumes are not in MRtrix component order, which would
+  otherwise give wrong ALPS-LAB values without an error.
 
 Files are found by suffix (``*_FA.nii.gz``), whatever precedes it. A suffix that
 matches more than one file is ambiguous and refused, never resolved by taking
@@ -408,30 +408,46 @@ def import_fitted_maps(state: "PipelineState", log: Callable[[str], None]) -> Fi
     return inspection
 
 
-def check_tensor_order(tensor_path: str, fa_path: str) -> None:
+def check_tensor_order(tensor_path: str, fa_path: str, mask_path: str | None) -> None:
     """
     Refuse a tensor whose volumes are not in MRtrix component order.
 
     MRtrix writes D11, D22, D33, D12, D13, D23, so volumes 0, 1 and 2 are the
     diagonal: positive, and of one magnitude. FSL writes Dxx, Dxy, Dxz, Dyy,
     Dyz, Dzz, which puts two off-diagonal components, signed and smaller, in
-    volumes 1 and 2. The check is made where FA exceeds 0.2 and the three
-    volumes are finite; maps with no such voxel cannot be checked and pass.
+    volumes 1 and 2. The check is made inside the brain mask, where FA exceeds
+    0.2 and the three volumes are finite; maps with no such voxel cannot be
+    checked and pass.
+
+    The mask matters: an FA map written without one (``tensor2metric`` with no
+    ``-mask``) is high over much of the background noise, where the diagonal
+    takes either sign. With ``mask_path`` None the check looks inside FA > 0.2
+    alone, and may refuse such a map.
 
     Raises
     ------
     FittedMapsError
         Volume 0, 1 or 2 does not look like a diagonal component, and the
         message names FSL component order as the likely cause; or the FA map
-        is not a single volume, so there is no one mask to look inside.
+        is not a single volume, or the mask is not one volume on the FA map's
+        grid, so there is no one region to look inside.
     """
     fa = nib.load(fa_path).get_fdata()
-    if fa.size != np.prod(fa.shape[:3]):
+    grid = fa.shape[:3]
+    if fa.size != np.prod(grid):
         raise FittedMapsError(
             f"{os.path.basename(fa_path)} has dimensions {_dimensions(fa.shape)}; "
             "an FA map holds one volume"
         )
-    tissue = fa.reshape(fa.shape[:3]) > _ORDER_CHECK_FA
+    tissue = fa.reshape(grid) > _ORDER_CHECK_FA
+    if mask_path is not None:
+        mask = nib.load(mask_path).get_fdata()
+        if mask.shape[:3] != grid or mask.size != np.prod(grid):
+            raise FittedMapsError(
+                f"{os.path.basename(mask_path)} has dimensions {_dimensions(mask.shape)}; "
+                f"a brain mask is one volume on the FA map's grid, {_dimensions(grid)}"
+            )
+        tissue &= mask.reshape(grid) > 0
     diagonal = nib.load(tensor_path).get_fdata()[tissue][:, :3]
     diagonal = diagonal[np.isfinite(diagonal).all(axis=1)]
     if not len(diagonal):
@@ -446,13 +462,14 @@ def check_tensor_order(tensor_path: str, fa_path: str) -> None:
     if looks_diagonal.all():
         return
 
+    region = f"FA > {_ORDER_CHECK_FA}" + (" and the brain mask" if mask_path else "")
     found = "; ".join(
         f"volume {v} is positive in {positive[v]:.0%} of voxels, median {medians[v]:.2e}"
         for v in range(3)
     )
     raise FittedMapsError(
         f"{os.path.basename(tensor_path)} is not in MRtrix component order (D11, D22, D33, "
-        f"D12, D13, D23). Inside FA > {_ORDER_CHECK_FA}, volumes 1 and 2 should be positive "
+        f"D12, D13, D23). Inside {region}, volumes 1 and 2 should be positive "
         f"and of the same magnitude as volume 0, but {found}. The likely cause is FSL "
         "component order (Dxx, Dxy, Dxz, Dyy, Dyz, Dzz), which an ROI-only run cannot read."
     )
