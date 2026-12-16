@@ -22,6 +22,7 @@ from dti_alps.processing.fitted_maps import (
     FittedMapsError,
     check_fitted_run,
     discover_fitted_inputs,
+    expand_fitted_folders,
     inspect_fitted_inputs,
     output_enters_fitted_inputs,
     run_roles,
@@ -682,3 +683,67 @@ class TestOutputEntersFittedInputs:
     def test_none_until_both_are_given(self, output, inputs):
         """An empty field is not the working directory."""
         assert output_enters_fitted_inputs(output, inputs, "sub-01") is None
+
+
+class TestFolderExpansion:
+    """expand_fitted_folders(): the subject folders a picked folder stands for (PRD 0031 decision 6)."""
+
+    def test_a_folder_the_fa_pattern_matches_in_is_one_subject(self, tmp_path):
+        folder = make_folder(tmp_path)
+
+        assert expand_fitted_folders(str(folder)) == (str(folder),)
+
+    def test_otherwise_every_folder_directly_inside_is_a_subject(self, tmp_path):
+        parent = tmp_path / "study"
+        for name in ("sub-02", "sub-01"):
+            (parent / name).mkdir(parents=True)
+            save_map(parent / name / "scan_FA.nii.gz")
+        (parent / "notes.txt").write_text("")
+
+        assert expand_fitted_folders(str(parent)) == (
+            str(parent / "sub-01"),
+            str(parent / "sub-02"),
+        )
+
+    def test_a_folder_inside_with_no_matches_is_still_a_subject(self, tmp_path):
+        """A subject named entirely another way never drops out silently."""
+        parent = tmp_path / "study"
+        (parent / "sub-01").mkdir(parents=True)
+        save_map(parent / "sub-01" / "scan_FA.nii.gz")
+        (parent / "logs").mkdir()
+
+        assert expand_fitted_folders(str(parent)) == (str(parent / "logs"), str(parent / "sub-01"))
+
+    def test_the_fa_pattern_given_decides_not_the_default(self, tmp_path):
+        folder = tmp_path / "sub-01"
+        (folder / "registration").mkdir(parents=True)
+        save_map(folder / "fa.nii.gz")
+
+        assert expand_fitted_folders(str(folder)) == (str(folder / "registration"),)
+        assert expand_fitted_folders(str(folder), {"FA": "fa.nii.gz"}) == (str(folder),)
+
+    def test_a_folder_with_no_fa_and_nothing_inside_is_itself_the_subject(self, tmp_path):
+        """The pick is listed, with its issue, not dropped."""
+        folder = tmp_path / "sub-01"
+        folder.mkdir()
+        (folder / "notes.txt").write_text("")
+
+        assert expand_fitted_folders(str(folder)) == (str(folder),)
+
+    def test_a_folder_that_does_not_exist_is_nothing(self, tmp_path):
+        assert expand_fitted_folders(str(tmp_path / "absent")) == ()
+
+    def test_registration_patterns_resolve_inside_each_folder(self, tmp_path):
+        parent = tmp_path / "study"
+        for name in ("sub-01", "sub-02"):
+            registration = parent / name / "registration"
+            registration.mkdir(parents=True)
+            save_map(parent / name / f"{name}_FA.nii.gz")
+            (registration / f"{name}_{WARP}.nii.gz").write_bytes(b"")
+
+        folders = expand_fitted_folders(str(parent))
+
+        assert [discover_fitted_inputs(f, "ALPS-LAB").warp.path for f in folders] == [
+            str(parent / name / "registration" / f"{name}_{WARP}.nii.gz")
+            for name in ("sub-01", "sub-02")
+        ]

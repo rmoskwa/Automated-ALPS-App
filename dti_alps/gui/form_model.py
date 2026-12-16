@@ -288,6 +288,45 @@ def remembered_fitted_patterns(saved: Mapping[str, object]) -> dict[str, str]:
 
 
 @dataclass(frozen=True)
+class FittedFolder:
+    """
+    One listed fitted-maps folder, one subject, with the engine's last check of it.
+
+    Passed *in* like :class:`FittedStart`: the adapter asks the engine and this
+    module stays pure. ``discovery`` is
+    :func:`~dti_alps.processing.fitted_maps.discover_fitted_inputs` for the
+    folder, looking for every role under the form's name patterns, and
+    ``inspection`` is
+    :func:`~dti_alps.processing.fitted_maps.inspect_fitted_inputs` for
+    :func:`fitted_folder_inputs` of that discovery.
+    """
+
+    path: str
+    discovery: FittedDiscovery
+    inspection: FittedInputsInspection = field(default_factory=FittedInputsInspection)
+
+
+def rows_for_folders(
+    rows: tuple[FittedRow, ...],
+    folders: Sequence[FittedFolder],
+    roles: Collection[str] | None = None,
+) -> tuple[FittedRow, ...]:
+    """
+    ``rows`` after the folder list, or the check of it, changed.
+
+    The rows show the first listed folder: :func:`merge_discovery` with its
+    discovery, or with none when the list is empty, which leaves only the rows
+    picked by hand. ``roles`` is ``merge_discovery``'s.
+    """
+    return merge_discovery(rows, folders[0].discovery if folders else None, roles)
+
+
+def remove_fitted_folders(folders: Sequence, rows: Collection[int]) -> tuple:
+    """``folders`` without the ones at the list positions ``rows``."""
+    return tuple(folder for row, folder in enumerate(folders) if row not in rows)
+
+
+@dataclass(frozen=True)
 class FittedStart:
     """
     The engine's answers about the fitted inputs of an ROI-only run.
@@ -344,13 +383,17 @@ class FormState:
     staging_enabled: bool = False
     staging_dir_raw: str = ""
     # Where the run starts (PRD 0028). On the fitted start point the run is
-    # ROI-only: its input is ``fitted_rows`` (one per role, PRD 0030), its one
-    # subject is the FA row's folder named by ``id_depth``, and every
+    # ROI-only: its subjects are :func:`fitted_subjects`, named by ``id_depth``,
+    # its input is theirs, and every
     # early-stage field above is inert (kept, written to the protocol, never a
-    # Run blocker). ``fitted_dir_raw`` is the fitted-maps folder discovery last
-    # searched to fill the rows; the run does not read it.
+    # Run blocker).
     start_from: str = START_FROM_RAW
-    fitted_dir_raw: str = ""
+    # The list of fitted-maps folders (PRD 0031), one subject each, in the
+    # order added. With two or more, each folder's own discovery is its
+    # subject's fitted inputs and no row is picked by hand; with at most one,
+    # the rows are the run's input, as in PRD 0030. The rows show the first
+    # folder (:func:`rows_for_folders`).
+    fitted_folders: tuple[FittedFolder, ...] = ()
     fitted_rows: tuple[FittedRow, ...] = EMPTY_FITTED_ROWS
     # Warp reuse (PRD 0031 decision 7): the one choice, for the whole run, of
     # reading the warp (and brain mask) from the fitted inputs instead of
@@ -460,7 +503,7 @@ def visible_fitted_roles(form_state: FormState) -> tuple[str, ...]:
 
 def fitted_inputs(form_state: FormState) -> dict[str, str]:
     """
-    The fitted inputs the run would take: role -> path, from the rows it reads.
+    The fitted inputs the rows give: role -> path, from the rows the run reads.
 
     A row the run does not read keeps its path for the session but is not the
     run's input, so its directory is not held against the output folder either.
@@ -469,17 +512,93 @@ def fitted_inputs(form_state: FormState) -> dict[str, str]:
     return {role: path for role, path in paths.items() if path}
 
 
+def fitted_folder_inputs(form_state: FormState, discovery: FittedDiscovery) -> dict[str, str]:
+    """
+    The fitted inputs a listed folder gives: role -> path, for each role the
+    run reads that ``discovery`` found exactly once.
+
+    The twin of :func:`fitted_inputs` for a folder that has no rows of its own.
+    """
+    found = discovery.paths
+    return {role: found[role] for role in read_fitted_roles(form_state) if role in found}
+
+
+def has_several_folders(form_state: FormState) -> bool:
+    """True when the folder list, not the rows, is the run's input: two or more folders."""
+    return len(form_state.fitted_folders) >= 2
+
+
+def can_pick_fitted_by_hand(form_state: FormState) -> bool:
+    """
+    Whether each row's Browse and Clear are enabled: only with at most one folder.
+
+    No folder is adjusted on its own (PRD 0031 decision 10), so the rows are
+    read-only while the list holds two or more.
+    """
+    return not has_several_folders(form_state)
+
+
+@dataclass(frozen=True)
+class FittedFolderAdd:
+    """
+    What :func:`add_fitted_folders` decided: the folders to add to the list, in
+    order, or why none is (``refusal``, worded for the user). Both are empty
+    when every folder picked is already listed.
+    """
+
+    paths: tuple[str, ...] = ()
+    refusal: str = ""
+
+
+def add_fitted_folders(form_state: FormState, picked: Sequence[str]) -> FittedFolderAdd:
+    """
+    Decide an Add of the ``picked`` folders (the engine's
+    :func:`~dti_alps.processing.fitted_maps.expand_fitted_folders`).
+
+    A folder already listed, or picked twice, is ignored. The rest are refused
+    together when they would make the list two or more while any row is picked
+    by hand: a hand-picked file belongs to one subject and cannot be applied to
+    another folder (PRD 0031 decision 10).
+    """
+    listed = {os.path.normpath(folder.path) for folder in form_state.fitted_folders}
+    new = tuple(
+        path for path in dict.fromkeys(os.path.normpath(p) for p in picked) if path not in listed
+    )
+    by_hand = [ROLE_LABELS[row.role] for row in form_state.fitted_rows if row.picked]
+    if new and by_hand and len(listed) + len(new) >= 2:
+        return FittedFolderAdd(
+            refusal=(
+                "A file picked by hand can't be applied to other folders. Clear every "
+                f"row picked by hand ({', '.join(by_hand)}), then add the folder again."
+            )
+        )
+    return FittedFolderAdd(paths=new)
+
+
 def fitted_subjects(form_state: FormState) -> list[SubjectFiles]:
     """
-    The subject list of an ROI-only run: the FA row's folder, or nothing.
+    The subject list of an ROI-only run.
 
     The twin of the discovered subject list on the raw start point, so the
     adapter hands one list to every function here whichever start point is
-    chosen. The subject carries no DWI -- its inputs are its own fitted inputs
-    (:func:`fitted_inputs`, PRD 0031 decision 4), which the engine's inspection
-    answers for -- and its id comes from the directory the FA file is in,
-    through the same ID-depth rule discovery uses (PRD 0030 decision 8).
+    chosen. A subject carries no DWI: its inputs are its own fitted inputs
+    (PRD 0031 decision 4), which the engine's inspection answers for.
+
+    With two or more folders listed, one subject per folder, issue or not
+    (nothing is skipped): the folder named by the ID-depth rule, carrying
+    :func:`fitted_folder_inputs`. Otherwise the rows give the one subject, or
+    none: :func:`fitted_inputs`, named by the directory the FA file is in,
+    through the same rule (PRD 0030 decision 8).
     """
+    if has_several_folders(form_state):
+        return [
+            SubjectFiles(
+                folder_path=folder.path,
+                subject_id=subject_id_from_path(folder.path, form_state.id_depth),
+                fitted_inputs=fitted_folder_inputs(form_state, folder.discovery),
+            )
+            for folder in form_state.fitted_folders
+        ]
     fa_path = _fitted_row(form_state, "FA").path
     if not fa_path:
         return []
@@ -560,6 +679,16 @@ def _not_read_reason(role: str) -> str:
     return "not needed with warp reuse"
 
 
+def _rows_inspection(form_state: FormState, fitted: FittedStart) -> FittedInputsInspection:
+    """
+    The engine's inspection of the files the rows show: of the first folder
+    when two or more are listed, else ``fitted``'s, of :func:`fitted_inputs`.
+    """
+    if has_several_folders(form_state):
+        return form_state.fitted_folders[0].inspection
+    return fitted.inspection
+
+
 def fitted_row_views(
     form_state: FormState, fitted: FittedStart | None = None
 ) -> list[FittedRowView]:
@@ -574,13 +703,13 @@ def fitted_row_views(
     reused), or a :data:`CHECK_NOTE` when the run goes ahead without it, as it
     does without a brain mask.
     """
-    fitted = fitted or FittedStart()
-    searched = bool(form_state.fitted_dir_raw)
+    inspection = _rows_inspection(form_state, fitted or FittedStart())
+    searched = bool(form_state.fitted_folders)
     read = read_fitted_roles(form_state)
 
     def view(role: str) -> FittedRowView:
         row = _fitted_row(form_state, role)
-        problems = [p.message for p in fitted.inspection.header_problems if p.path == row.path]
+        problems = [p.message for p in inspection.header_problems if p.path == row.path]
         if role not in read:
             status, detail = NOT_READ, _not_read_reason(role)
         elif row.path and problems:
@@ -609,6 +738,67 @@ def fitted_row_views(
         return FittedRowView(role, ROLE_LABELS[role], row.path, status, detail)
 
     return [view(role) for role in visible_fitted_roles(form_state)]
+
+
+FOLDER_OK = "OK"
+FOLDER_ISSUE = "Issue"
+
+
+@dataclass(frozen=True)
+class FittedFolderView:
+    """
+    One row of the fitted folder list, ready to draw: Subject ID | Folder | Status.
+
+    ``ok`` is the binary status; ``status`` is its wording (:data:`FOLDER_OK` or
+    :data:`FOLDER_ISSUE`).
+    """
+
+    subject_id: str
+    folder: str
+    ok: bool
+    status: str
+
+
+def _folder_has_issue(form_state: FormState, folder: FittedFolder) -> bool:
+    """
+    Whether ``folder`` has a folder issue (PRD 0031 decision 8): a role the run
+    reads is missing, ambiguous or fails the header check. The optional roles
+    never are: the run goes ahead without them.
+    """
+    inputs = fitted_folder_inputs(form_state, folder.discovery)
+    required = [r for r in read_fitted_roles(form_state) if r not in OPTIONAL_ROLES]
+    if any(role not in inputs for role in required):
+        return True
+    read_paths = set(inputs.values())
+    return any(p.path in read_paths for p in folder.inspection.header_problems)
+
+
+def fitted_folder_views(
+    form_state: FormState, fitted: FittedStart | None = None
+) -> list[FittedFolderView]:
+    """
+    The fitted folder list's rows, in list order, each with its binary status.
+
+    With two or more folders each is judged by the engine's check of it. A
+    single folder is judged by the rows, which are then the run's input (a file
+    picked by hand included): it has an issue exactly when a row holds the run
+    up. It is named as its subject is, or by its own path while there is none.
+    """
+    if has_several_folders(form_state):
+        issues = [_folder_has_issue(form_state, folder) for folder in form_state.fitted_folders]
+        ids = [subject.subject_id for subject in fitted_subjects(form_state)]
+    else:
+        fitted = fitted or FittedStart()
+        issues = [bool(_fitted_input_blockers(form_state, fitted))]
+        ids = [
+            subject_id_from_path(folder.path, form_state.id_depth)
+            for folder in form_state.fitted_folders
+        ]
+        ids[:1] = [subject.subject_id for subject in fitted_subjects(form_state)] or ids[:1]
+    return [
+        FittedFolderView(subject_id, folder.path, not issue, FOLDER_ISSUE if issue else FOLDER_OK)
+        for subject_id, folder, issue in zip(ids, form_state.fitted_folders, issues)
+    ]
 
 
 def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> BatchState:
@@ -734,11 +924,11 @@ def compute_readiness(
 
     if is_fitted(form_state):
         fitted = fitted or FittedStart()
-        has_subjects = bool(fitted_subjects(form_state))
+        subject_count = len(fitted_subjects(form_state))
+        has_subjects = subject_count > 0
         all_subjects_valid = not _fitted_input_blockers(form_state, fitted)
         readout_valid = synb0_dir_valid = reverse_pe_available = True
         output_dir_allowed = not fitted.output_refused
-        subject_count = 1
     else:
         has_subjects = len(subjects) > 0
         all_subjects_valid = all(s.is_valid for s in subjects) if has_subjects else False
@@ -787,7 +977,17 @@ def _fitted_input_blockers(form_state: FormState, fitted: FittedStart) -> list[B
     reuse off is the other way out), any role but the brain mask whose name
     pattern matched more than one (a warp is never guessed at), and each failed
     header check.
+
+    With two or more folders listed, every folder issue collapses into the one
+    row "N folders have issues" instead (PRD 0031 decision 12): the folder list
+    on the page says which.
     """
+    if has_several_folders(form_state):
+        issues = sum(_folder_has_issue(form_state, f) for f in form_state.fitted_folders)
+        if not issues:
+            return []
+        phrase = "folder has" if issues == 1 else "folders have"
+        return [Blocker(f"{issues} {phrase} issues", NAV_DATA_INPUT)]
     rows = [_fitted_row(form_state, role) for role in read_fitted_roles(form_state)]
     blockers: list[Blocker] = []
     missing = False

@@ -9,6 +9,7 @@ a transformed template with a few voxels set.
 
 import csv
 import hashlib
+from dataclasses import replace
 from pathlib import Path
 
 import nibabel as nib
@@ -17,10 +18,15 @@ import pytest
 
 from dti_alps.cli.run import _results_from_markers as results_from_markers
 from dti_alps.cli.run import partition_for_resume
+from dti_alps.gui.form_model import FittedFolder, FormState, build_batch_state, fitted_subjects
 from dti_alps.processing.batch import BatchRunner
 from dti_alps.processing.config_io import protocol_hash
 from dti_alps.processing.discovery import SubjectFiles, SubjectIdCollisionError
-from dti_alps.processing.fitted_maps import FittedMapsError, discover_fitted_inputs
+from dti_alps.processing.fitted_maps import (
+    FittedMapsError,
+    discover_fitted_inputs,
+    expand_fitted_folders,
+)
 from dti_alps.processing.messages import Log, Stage, SubjectComplete, SubjectStart
 from dti_alps.processing.registration.fsl import FSLRegistration
 from dti_alps.processing.results_layout import read_alps_csv, read_completion_marker
@@ -861,6 +867,35 @@ class TestSeveralRoiOnlySubjects:
             r.lab_combined for r in read_alps_csv(output / "alps_results.csv").rows.values()
         ]
         assert len(set(combined)) == len(subjects)
+
+
+@pytest.mark.usefixtures("fsl_present")
+class TestRunFromTheFittedFolderList:
+    """A picked parent folder, through the form model, to a run (PRD 0031 decisions 1 and 6)."""
+
+    def test_a_parent_of_subject_folders_runs_one_subject_per_folder(self, tmp_path):
+        ids = ["sub-01", "sub-02", "sub-03"]
+        make_cohort(tmp_path, ids)
+        output = tmp_path / "out"
+        form = FormState(start_from="fitted", output_dir=str(output), reuse_warp=True)
+        folders = tuple(
+            FittedFolder(folder, discover_fitted_inputs(folder, "Both"))
+            for folder in expand_fitted_folders(str(tmp_path / "fitted"))
+        )
+        form = replace(form, fitted_folders=folders)
+
+        state = build_batch_state(form, fitted_subjects(form))
+        messages = []
+        runner = BatchRunner(state, progress_callback=messages.append, runner=WarpingToolRunner())
+
+        assert runner.run_batch(), logs(messages)
+        assert sorted(p.name for p in output.iterdir() if p.is_dir()) == ids
+        for subject_id in ids:
+            assert read_completion_marker(output / subject_id).status == "completed"
+        csvs = list(output.glob("alps_results*.csv"))
+        assert csvs
+        for csv_path in csvs:
+            assert list(read_alps_csv(csv_path).rows) == ids
 
 
 class TestSeveralSubjectsRefusedBeforeAnythingIsWritten:
