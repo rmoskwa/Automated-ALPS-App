@@ -22,13 +22,14 @@ import html
 import os
 import queue
 import threading
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -61,7 +62,9 @@ from PySide6.QtWidgets import (
 from ..processing.discovery import (
     DEFAULT_ID_DEPTH,
     SubjectFiles,
+    SubjectIdCollisionError,
     assign_subject_ids,
+    check_unique_subject_ids,
     discover_with_subdir_fallback,
     new_unique_runs,
 )
@@ -72,8 +75,9 @@ from ..processing.fitted_maps import (
     MISSING,
     ROLES,
     FittedMapsError,
-    check_fitted_run,
+    check_fitted_subjects,
     discover_fitted_inputs,
+    expand_fitted_folders,
     inspect_fitted_inputs,
     map_roles,
     output_enters_fitted_inputs,
@@ -108,26 +112,33 @@ from .form_model import (
     ROI_EDITOR_START_SIZES,
     ROLE_LABELS,
     Blocker,
+    FittedFolder,
     FittedRow,
     FittedStart,
     FormState,
     OptionState,
     Readiness,
     RoiShape,
+    add_fitted_folders,
     build_batch_state,
+    can_pick_fitted_by_hand,
     changed_pattern_roles,
     clear_fitted_row,
     collect_output_config,
     compute_blockers,
     compute_readiness,
+    fitted_folder_inputs,
+    fitted_folder_views,
     fitted_inputs,
     fitted_row_views,
     fitted_subjects,
+    has_several_folders,
     hidden_pages,
     is_fitted,
-    merge_discovery,
     pick_fitted_file,
     preflight_query,
+    remove_fitted_folders,
+    rows_for_folders,
     with_fitted_pattern,
 )
 from .pattern_settings import load_fitted_patterns, open_settings, save_fitted_patterns
@@ -475,9 +486,10 @@ class DTIALPSApplication(QMainWindow):
         # them and the row widgets are redrawn from them.
         self.fitted_rows: tuple[FittedRow, ...] = EMPTY_FITTED_ROWS
         self.fitted_row_widgets: dict[str, _FittedRowWidgets] = {}
-        # The fitted-maps folder discovery last searched: the folder field's
-        # text only once it has been acted on, never mid-edit.
-        self.fitted_dir_searched = ""
+        # The list of fitted-maps folders (PRD 0031), each with the engine's
+        # last check of it. Kept for the session beside the raw subject list,
+        # and like it never saved.
+        self.fitted_folders: tuple[FittedFolder, ...] = ()
         # Each role's name pattern (PRD 0030 decision 10): remembered between
         # launches, so loaded here and saved on every change.
         self._settings = open_settings()
@@ -567,7 +579,7 @@ class DTIALPSApplication(QMainWindow):
             staging_enabled=self._checked("staging_enabled_check", False),
             staging_dir_raw=self._txt("staging_dir_edit", ""),
             start_from=self._start_from(),
-            fitted_dir_raw=self.fitted_dir_searched,
+            fitted_folders=self.fitted_folders,
             fitted_rows=self.fitted_rows,
             reuse_warp=self._checked("reuse_warp_check", False),
             fitted_patterns=self.fitted_patterns,
@@ -578,7 +590,7 @@ class DTIALPSApplication(QMainWindow):
         )
 
     def _run_subjects(self, form_state: FormState) -> list[SubjectFiles]:
-        """The run's subjects: the discovered list, or the one the FA row names."""
+        """The run's subjects: the discovered list, or the fitted start point's own."""
         if is_fitted(form_state):
             return fitted_subjects(form_state)
         return self.subject_files_list
@@ -587,21 +599,64 @@ class DTIALPSApplication(QMainWindow):
         """
         Ask the engine about the fitted inputs; None off the fitted start point.
 
-        Not cached: the files can change under the app (the user fixes what a
-        row reports), and inspection reads only headers. Any form change, or
-        the Re-check button, asks again.
+        With at most one folder the rows are the run's input, and they are
+        inspected here, not cached: the files can change under the app (the
+        user fixes what a row reports), and inspection reads only headers. Any
+        form change, or the Re-check button, asks again. With two or more, each
+        folder carries its own check (``_check_fitted_folders``).
         """
         if not is_fitted(form_state):
             return None
-        inputs = fitted_inputs(form_state)
         subjects = fitted_subjects(form_state)
-        return FittedStart(
-            inspection=inspect_fitted_inputs(inputs, form_state.alps_method),
-            output_refused=output_enters_fitted_inputs(
-                form_state.output_dir, inputs, subjects[0].subject_id if subjects else ""
-            )
-            is not None,
+        asked = [(s.fitted_inputs, s.subject_id) for s in subjects] or [
+            (fitted_inputs(form_state), "")
+        ]
+        output_refused = any(
+            output_enters_fitted_inputs(form_state.output_dir, inputs, subject_id) is not None
+            for inputs, subject_id in asked
         )
+        if has_several_folders(form_state):
+            return FittedStart(output_refused=output_refused)
+        return FittedStart(
+            inspection=inspect_fitted_inputs(fitted_inputs(form_state), form_state.alps_method),
+            output_refused=output_refused,
+        )
+
+    def _check_fitted_folders(self, paths: Sequence[str]) -> tuple[FittedFolder, ...]:
+        """
+        Ask the engine about each fitted-maps folder in ``paths``.
+
+        Every role is looked for, whatever the ALPS method, so a row hidden now
+        is already filled when a change of method shows it; the headers read
+        are those of the roles the run reads. Synchronous, behind a busy cursor
+        (PRD 0031 decision 14).
+        """
+        if not paths:
+            return ()
+        form_state = self._form_state()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            checked = []
+            for path in paths:
+                discovery = discover_fitted_inputs(path, METHOD_BOTH, self.fitted_patterns)
+                inputs = fitted_folder_inputs(form_state, discovery)
+                inspection = inspect_fitted_inputs(inputs, form_state.alps_method)
+                checked.append(FittedFolder(path, discovery, inspection))
+            return tuple(checked)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def _recheck_fitted_folders(self, roles: Collection[str] | None = None) -> None:
+        """
+        Check every listed folder again, and redraw.
+
+        ``roles`` is ``form_model.rows_for_folders``'s: the rows that take what
+        the first folder now holds. All of them for the Re-check button, the
+        edited ones for a name pattern, none when only the roles read changed.
+        """
+        self.fitted_folders = self._check_fitted_folders([f.path for f in self.fitted_folders])
+        self.fitted_rows = rows_for_folders(self.fitted_rows, self.fitted_folders, roles)
+        self._update_run_button_state()
 
     def _missing_tools(self, query: tuple[bool, str, bool]) -> tuple[str, ...]:
         """
@@ -1091,27 +1146,43 @@ class DTIALPSApplication(QMainWindow):
         box = QVBoxLayout(group)
 
         instructions = QLabel(
-            "Choose one subject's folder of DTI-fitting output, and each row below takes "
-            "the file that matches its name pattern. Edit a pattern when your files are "
-            "named another way, or pick any file by hand. Every file is only read; results "
-            "go to the output directory."
+            "Add each subject's folder of DTI-fitting output, or a folder holding several "
+            "of them. Each row below takes the file that matches its name pattern, in every "
+            "folder alike: edit a pattern when your files are named another way. With a "
+            "single subject, any file can also be picked by hand. Every file is only read; "
+            "results go to the output directory."
         )
         instructions.setWordWrap(True)
         box.addWidget(instructions)
 
+        self.fitted_folders_tree = QTreeWidget()
+        self.fitted_folders_tree.setColumnCount(3)
+        self.fitted_folders_tree.setHeaderLabels(["Subject ID", "Folder", "Status"])
+        self.fitted_folders_tree.setRootIsDecorated(False)
+        self.fitted_folders_tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.fitted_folders_tree.setColumnWidth(0, 150)
+        self.fitted_folders_tree.setColumnWidth(1, 500)
+        self.fitted_folders_tree.setMinimumHeight(70)
+        self.fitted_folders_tree.setMaximumHeight(140)
+        box.addWidget(self.fitted_folders_tree)
+
         row = QHBoxLayout()
-        row.addWidget(QLabel("Fitted-maps folder:"))
-        self.fitted_dir_edit = QLineEdit()
-        self.fitted_dir_edit.setPlaceholderText("Optional: fills every row not picked by hand")
-        self.fitted_dir_edit.editingFinished.connect(self._discover_fitted_rows)
-        row.addWidget(self.fitted_dir_edit, stretch=1)
-        browse = QPushButton("Browse...")
-        browse.clicked.connect(self._browse_fitted_dir)
-        row.addWidget(browse)
+        add = QPushButton("Add Folder...")
+        add.setToolTip(
+            "Add one subject's folder, or a folder holding several: when the FA name "
+            "pattern matches nothing in the folder picked, every folder directly inside "
+            "it is added as a subject."
+        )
+        add.clicked.connect(self._add_fitted_folder)
+        row.addWidget(add)
+        remove = QPushButton("Remove Selected")
+        remove.clicked.connect(self._remove_selected_fitted_folders)
+        row.addWidget(remove)
         recheck = QPushButton("Re-check")
-        recheck.setToolTip("Look at the folder and the chosen files again.")
-        recheck.clicked.connect(self._discover_fitted_rows)
+        recheck.setToolTip("Look at every folder and the chosen files again.")
+        recheck.clicked.connect(lambda: self._recheck_fitted_folders())
         row.addWidget(recheck)
+        row.addStretch()
         box.addLayout(row)
 
         id_row = QHBoxLayout()
@@ -1139,7 +1210,8 @@ class DTIALPSApplication(QMainWindow):
             "inputs and registration is skipped.\n"
             "Off: registration runs from the preprocessed DWI, bvecs and bvals."
         )
-        self.reuse_warp_check.toggled.connect(self._update_run_button_state)
+        # Which roles the run reads changes, so every folder is checked again.
+        self.reuse_warp_check.toggled.connect(lambda: self._recheck_fitted_folders(roles=()))
         box.addWidget(self.reuse_warp_check)
 
         box.addWidget(_hline())
@@ -1221,7 +1293,7 @@ class DTIALPSApplication(QMainWindow):
         pattern.setFixedWidth(_FITTED_PATTERN_WIDTH)
         pattern.setPlaceholderText(DEFAULT_PATTERNS[role])
         pattern.setToolTip(
-            "Name pattern: the file name looked for in the fitted-maps folder, as a glob "
+            "Name pattern: the file name looked for in each fitted-maps folder, as a glob "
             "relative to it (* matches anything). Emptied, it goes back to its default. "
             "Patterns are remembered between launches."
         )
@@ -1237,7 +1309,7 @@ class DTIALPSApplication(QMainWindow):
         browse.clicked.connect(lambda _=False, r=role: self._browse_fitted_file(r))
         grid.addWidget(browse, grid_row, _FITTED_COL_BROWSE)
         clear = QPushButton("Clear")
-        clear.setToolTip("Empty this row. The next folder Browse or Re-check may fill it again.")
+        clear.setToolTip("Empty this row. The next Re-check may fill it again.")
         clear.clicked.connect(lambda _=False, r=role: self._clear_fitted_row(r))
         clear.setFixedWidth(60)
         grid.addWidget(clear, grid_row, _FITTED_COL_CLEAR)
@@ -1261,22 +1333,44 @@ class DTIALPSApplication(QMainWindow):
     def _fitted_row_path(self, role: str) -> str:
         return next(row.path for row in self.fitted_rows if row.role == role)
 
-    def _discover_fitted_rows(self) -> None:
+    def _add_fitted_folder(self) -> None:
         """
-        Search the fitted-maps folder and merge what it holds into the rows.
+        Pick a folder and add the subject folders it stands for to the list.
 
-        Every role is looked for, whatever the ALPS method, so a row hidden now
-        is already filled when a change of method shows it. Which rows win is
-        ``form_model.merge_discovery``'s decision.
+        Which folders those are is the engine's ``expand_fitted_folders``;
+        which of them join the list, or why none does, is
+        ``form_model.add_fitted_folders``.
         """
-        folder = self.fitted_dir_edit.text().strip()
-        self.fitted_dir_searched = _typed_path(folder) if folder else ""
-        discovery = (
-            discover_fitted_inputs(self.fitted_dir_searched, METHOD_BOTH, self.fitted_patterns)
-            if folder
-            else None
-        )
-        self.fitted_rows = merge_discovery(self.fitted_rows, discovery)
+        user_config = get_user_config()
+        initial_dir = user_config.get_initial_dir(UserConfig.KEY_SUBJECT_FOLDER)
+        path = QFileDialog.getExistingDirectory(self, "Add Fitted-Maps Folder", initial_dir)
+        if not path:
+            return
+        user_config.set_from_path(UserConfig.KEY_SUBJECT_FOLDER, path)
+        picked = expand_fitted_folders(_typed_path(path), self.fitted_patterns)
+        add = add_fitted_folders(self._form_state(), picked)
+        if add.refusal:
+            QMessageBox.warning(self, "Folder Not Added", add.refusal)
+            return
+        if not add.paths:
+            return
+        # Every folder, not only the new ones: a list that grows to two starts
+        # reading the first folder's own check, which must not be an old one.
+        listed = [folder.path for folder in self.fitted_folders]
+        self.fitted_folders = self._check_fitted_folders([*listed, *add.paths])
+        self.fitted_rows = rows_for_folders(self.fitted_rows, self.fitted_folders)
+        self._log(f"Added {len(add.paths)} fitted-maps folder(s) from {path}")
+        self._update_run_button_state()
+
+    def _remove_selected_fitted_folders(self) -> None:
+        """Take the selected folders off the list."""
+        tree = self.fitted_folders_tree
+        positions = {tree.indexOfTopLevelItem(item) for item in tree.selectedItems()}
+        if not positions:
+            return
+        self.fitted_folders = remove_fitted_folders(self.fitted_folders, positions)
+        self.fitted_rows = rows_for_folders(self.fitted_rows, self.fitted_folders)
+        tree.clearSelection()
         self._update_run_button_state()
 
     def _on_fitted_pattern_edited(self, role: str) -> None:
@@ -1297,10 +1391,10 @@ class DTIALPSApplication(QMainWindow):
         Adopt ``patterns``, remember them, and search again for each role whose
         pattern changed.
 
-        Only those roles (``form_model.changed_pattern_roles``): every other
-        row keeps what it has, a cleared one staying empty. A row picked by
-        hand is ``form_model.merge_discovery``'s to keep. The folder searched
-        is the one discovery last searched, not a half-typed field.
+        Every listed folder is checked again, and of the rows only those roles
+        (``form_model.changed_pattern_roles``) take what the first folder now
+        holds: every other row keeps what it has, a cleared one staying empty.
+        A row picked by hand is ``form_model.merge_discovery``'s to keep.
         """
         changed = changed_pattern_roles(self.fitted_patterns, patterns)
         self.fitted_patterns = patterns
@@ -1310,27 +1404,14 @@ class DTIALPSApplication(QMainWindow):
         if not changed:
             return
         save_fitted_patterns(self._settings, patterns)
-        if self.fitted_dir_searched:
-            discovery = discover_fitted_inputs(self.fitted_dir_searched, METHOD_BOTH, patterns)
-            self.fitted_rows = merge_discovery(self.fitted_rows, discovery, roles=changed)
-        self._update_run_button_state()
-
-    def _browse_fitted_dir(self) -> None:
-        """Open a directory browser for the fitted-maps folder, then run discovery."""
-        user_config = get_user_config()
-        initial_dir = user_config.get_initial_dir(UserConfig.KEY_SUBJECT_FOLDER)
-        path = QFileDialog.getExistingDirectory(self, "Select Fitted-Maps Folder", initial_dir)
-        if path:
-            self.fitted_dir_edit.setText(path)
-            user_config.set_from_path(UserConfig.KEY_SUBJECT_FOLDER, path)
-            self._discover_fitted_rows()
+        self._recheck_fitted_folders(roles=changed)
 
     def _browse_fitted_file(self, role: str) -> None:
         """Pick one role's file by hand."""
         current = self._fitted_row_path(role)
         initial_dir = (
             os.path.dirname(current)
-            or self.fitted_dir_searched
+            or (self.fitted_folders[0].path if self.fitted_folders else "")
             or get_user_config().get_initial_dir(UserConfig.KEY_SUBJECT_FOLDER)
         )
         path, _ = QFileDialog.getOpenFileName(
@@ -1345,7 +1426,7 @@ class DTIALPSApplication(QMainWindow):
         Empty one row, hand-picked or discovered.
 
         Discovery is not run again here: the row stays empty until the next
-        folder Browse or Re-check, which may fill it.
+        Re-check, which may fill it.
         """
         self.fitted_rows = clear_fitted_row(self.fitted_rows, role)
         self._update_run_button_state()
@@ -1373,14 +1454,28 @@ class DTIALPSApplication(QMainWindow):
     def _refresh_fitted_panel(
         self, form_state: FormState, subjects: list[SubjectFiles], fitted: FittedStart | None
     ) -> None:
-        """Redraw the subject id and the fitted-input rows from ``form_model``."""
+        """Redraw the folder list, the subject id and the fitted-input rows from ``form_model``."""
         if not is_fitted(form_state):
             return
-        self.fitted_subject_label.setText(
-            f"Subject ID: {subjects[0].subject_id} (from the FA map's folder)"
-            if subjects
-            else "Subject ID: named by the FA map's folder, once one is chosen."
-        )
+        tree = self.fitted_folders_tree
+        folder_views = fitted_folder_views(form_state, fitted)
+        while tree.topLevelItemCount() > len(folder_views):
+            tree.takeTopLevelItem(tree.topLevelItemCount() - 1)
+        for row, folder_view in enumerate(folder_views):
+            item = tree.topLevelItem(row) or QTreeWidgetItem(tree)
+            for column, text in enumerate(
+                (folder_view.subject_id, folder_view.folder, folder_view.status)
+            ):
+                item.setText(column, text)
+            item.setToolTip(1, folder_view.folder)
+        if has_several_folders(form_state):
+            subject_text = f"{len(subjects)} subjects, one per folder. The rows show the first."
+        elif subjects:
+            subject_text = f"Subject ID: {subjects[0].subject_id} (from the FA map's folder)"
+        else:
+            subject_text = "Subject ID: named by the FA map's folder, once one is chosen."
+        self.fitted_subject_label.setText(subject_text)
+        by_hand = can_pick_fitted_by_hand(form_state)
         views = {view.role: view for view in fitted_row_views(form_state, fitted)}
         for role, widgets in self.fitted_row_widgets.items():
             view = views.get(role)
@@ -1391,6 +1486,11 @@ class DTIALPSApplication(QMainWindow):
                 continue
             for widget in widgets.inputs:
                 widget.setEnabled(view.status != NOT_READ)
+            # No folder is adjusted on its own: with two or more, a row's file
+            # is only shown (PRD 0031 decision 10). Its name pattern stays live.
+            for widget in (widgets.browse, widgets.clear):
+                widget.setEnabled(by_hand and view.status != NOT_READ)
+            widgets.edit.setReadOnly(not by_hand)
             if widgets.edit.text() != view.path:
                 widgets.edit.setText(view.path)
             in_field = view.status in _FITTED_STATUS_IN_FIELD
@@ -2137,7 +2237,10 @@ class DTIALPSApplication(QMainWindow):
         )
         self.alps_method_choice.setCurrentText(config.DEFAULT_ALPS_METHOD)
         # The ALPS method decides which fitted maps an ROI-only run requires.
-        self.alps_method_choice.currentTextChanged.connect(self._update_run_button_state)
+        # Every folder is checked again for them.
+        self.alps_method_choice.currentTextChanged.connect(
+            lambda _: self._recheck_fitted_folders(roles=())
+        )
         box.addSpacing(12)
 
         box.addWidget(QLabel("ROI method"))
@@ -2495,9 +2598,15 @@ class DTIALPSApplication(QMainWindow):
                 # Without the depth the pasted command would re-derive different
                 # subject ids than the ones on screen.
                 self.id_depth_spin.value(),
-                fitted_dir=self.fitted_dir_edit.text() if fitted else None,
+                # The CLI takes one fitted-maps folder; a list of several has no
+                # command yet, so it reads as the placeholder.
+                fitted_dir=self._single_fitted_dir() if fitted else None,
             )
         )
+
+    def _single_fitted_dir(self) -> str:
+        """The one listed fitted-maps folder, or nothing when the list holds none or several."""
+        return self.fitted_folders[0].path if len(self.fitted_folders) == 1 else ""
 
     def _export_protocol(self):
         """Write the current form as a protocol file, through the engine's writer."""
@@ -2964,7 +3073,9 @@ class DTIALPSApplication(QMainWindow):
         )
         if not ok:
             if kind == "no_subjects" and is_fitted(form_state):
-                QMessageBox.critical(self, "Validation Error", "No FA map chosen.")
+                QMessageBox.critical(
+                    self, "Validation Error", "No fitted-maps folder added and no FA map chosen."
+                )
             elif kind == "no_subjects":
                 QMessageBox.critical(self, "Validation Error", "No subject folders added.")
             elif kind == "invalid_subjects":
@@ -2998,11 +3109,12 @@ class DTIALPSApplication(QMainWindow):
             if unmet:
                 QMessageBox.critical(self, "Validation Error", "\n".join(unmet))
                 return
-            # The same refusal the batch route and the CLI make, here so it is a
+            # The same refusals the batch route and the CLI make, here so it is a
             # dialog before anything starts rather than a failed worker.
             try:
-                check_fitted_run(batch_state.config, subjects[0])
-            except FittedMapsError as e:
+                check_unique_subject_ids(subjects)
+                check_fitted_subjects(batch_state.config, subjects)
+            except (SubjectIdCollisionError, FittedMapsError) as e:
                 QMessageBox.critical(self, "Validation Error", str(e))
                 self._update_run_button_state()
                 return

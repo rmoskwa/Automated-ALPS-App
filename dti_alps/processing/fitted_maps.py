@@ -8,6 +8,8 @@ things live here, all Qt-free:
   pattern (a glob) per role and reports each role as found, missing or
   ambiguous. It reads names only. A front end that starts from a folder turns
   the result into the role -> path mapping a run takes.
+  :func:`expand_fitted_folders` turns a picked folder into the subject folders
+  it stands for. These two are the only code that globs.
 * :func:`inspect_fitted_inputs` looks at such a mapping and reports, as plain
   data, the required roles that have no path, whether a registration warp will
   be reused, and what is wrong with the headers of the maps. Without a warp the
@@ -238,6 +240,33 @@ def discover_fitted_inputs(
             _look_for(folder, role, patterns[role]) for role in ROLES if role not in pas_skipped
         ),
     )
+
+
+def expand_fitted_folders(
+    folder: str, patterns: Mapping[str, str] | None = None
+) -> tuple[str, ...]:
+    """
+    The fitted-maps folders a picked ``folder`` stands for, one subject each.
+
+    When the FA name pattern matches in ``folder`` itself, it is the one
+    subject folder. Otherwise every folder directly inside it is one, in name
+    order, whether or not anything matches in it: a subject named entirely
+    another way is listed with its issue, never dropped (PRD 0031 decision 6).
+    A folder with no FA and no folder inside it is itself the one, for the same
+    reason. One that does not exist is none.
+
+    Reads names only, and never raises.
+    """
+    if not os.path.isdir(folder):
+        return ()
+    fa_pattern = {**DEFAULT_PATTERNS, **(patterns or {})}["FA"]
+    if _look_for(folder, "FA", fa_pattern).matches:
+        return (folder,)
+    try:
+        inside = sorted(entry.path for entry in os.scandir(folder) if entry.is_dir())
+    except OSError:
+        inside = []
+    return tuple(inside) or (folder,)
 
 
 @dataclass(frozen=True)

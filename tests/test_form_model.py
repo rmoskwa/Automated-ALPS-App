@@ -8,6 +8,9 @@ instantiated. This suite is the regression net across the eventual Tk->Qt swap,
 mirroring ``test_result_model.py`` for the output side.
 """
 
+import shutil
+from dataclasses import replace
+
 import pytest
 
 from dti_alps.gui.form_model import (
@@ -17,6 +20,8 @@ from dti_alps.gui.form_model import (
     NAV_ROI,
     NAV_SYNB0,
     Blocker,
+    FittedFolder,
+    FittedFolderView,
     FittedRow,
     FittedRowView,
     FittedStart,
@@ -24,12 +29,16 @@ from dti_alps.gui.form_model import (
     OptionState,
     Readiness,
     RoiShape,
+    add_fitted_folders,
     build_batch_state,
+    can_pick_fitted_by_hand,
     changed_pattern_roles,
     clear_fitted_row,
     compute_blockers,
     compute_readiness,
     custom_fitted_patterns,
+    fitted_folder_inputs,
+    fitted_folder_views,
     fitted_inputs,
     fitted_row_views,
     fitted_subjects,
@@ -39,6 +48,8 @@ from dti_alps.gui.form_model import (
     preflight_query,
     read_fitted_roles,
     remembered_fitted_patterns,
+    remove_fitted_folders,
+    rows_for_folders,
     visible_fitted_roles,
     with_fitted_pattern,
 )
@@ -709,11 +720,19 @@ def _patterns_changed(folder, rows, before, after) -> tuple[FittedRow, ...]:
     return merge_discovery(rows, discovery, roles=changed_pattern_roles(before, after))
 
 
+def _checked(folder, form: FormState) -> FittedFolder:
+    """One listed folder, checked for ``form`` the way the adapter asks the engine to."""
+    discovery = discover_fitted_inputs(str(folder), "Both", form.fitted_patterns)
+    inputs = fitted_folder_inputs(form, discovery)
+    return FittedFolder(str(folder), discovery, inspect_fitted_inputs(inputs, form.alps_method))
+
+
 def _fitted_form(folder="", **overrides) -> FormState:
     """A form on the fitted start point whose rows a Browse to ``folder`` filled."""
     overrides.setdefault("output_dir", "/out")
     overrides.setdefault("fitted_rows", _discovered(folder) if folder else EMPTY_FITTED_ROWS)
-    return FormState(start_from="fitted", fitted_dir_raw=str(folder), **overrides)
+    form = FormState(start_from="fitted", **overrides)
+    return replace(form, fitted_folders=(_checked(folder, form),)) if folder else form
 
 
 def _reuse_form(folder="", **overrides) -> FormState:
@@ -1039,8 +1058,9 @@ class TestFittedStartPointBuild:
         """Not from the fitted-maps folder, nor from where any other file lives."""
         rows = pick_fitted_file(EMPTY_FITTED_ROWS, "FA", "/data/fitted/sub-01/dwi/x_FA.nii.gz")
         rows = pick_fitted_file(rows, "tensor", "/other/sub-99/x_tensor.nii.gz")
+        browsed = FittedFolder("/browsed/sub-50", discover_fitted_inputs("/browsed/sub-50", "Both"))
         form = FormState(
-            start_from="fitted", fitted_dir_raw="/browsed/sub-50", fitted_rows=rows, id_depth=2
+            start_from="fitted", fitted_folders=(browsed,), fitted_rows=rows, id_depth=2
         )
 
         (subject,) = fitted_subjects(form)
@@ -1057,14 +1077,14 @@ class TestFittedStartPointBuild:
 
 def _fitted_start(form: FormState) -> FittedStart:
     """What the adapter asks the engine about the form's fitted inputs."""
-    inputs = fitted_inputs(form)
     subjects = fitted_subjects(form)
+    asked = [(s.fitted_inputs, s.subject_id) for s in subjects] or [(fitted_inputs(form), "")]
     return FittedStart(
-        inspection=inspect_fitted_inputs(inputs, form.alps_method),
-        output_refused=output_enters_fitted_inputs(
-            form.output_dir, inputs, subjects[0].subject_id if subjects else ""
-        )
-        is not None,
+        inspection=inspect_fitted_inputs(fitted_inputs(form), form.alps_method),
+        output_refused=any(
+            output_enters_fitted_inputs(form.output_dir, inputs, subject_id) is not None
+            for inputs, subject_id in asked
+        ),
     )
 
 
@@ -1322,6 +1342,295 @@ class TestFittedStartPointReadiness:
             assert (_fitted_blockers(form) == []) is _fitted_readiness(form).can_run is ok
             verdicts.append(ok)
         assert verdicts == [True, False, False, False, False, False, False, False]
+
+
+def _study(tmp_path, *names, **folder_kwargs) -> list[str]:
+    """Fitted-maps folders side by side under ``tmp_path/study``, one per name."""
+    folders = []
+    for name in names:
+        made = make_folder(tmp_path / "making" / name, **folder_kwargs)
+        (tmp_path / "study").mkdir(exist_ok=True)
+        folders.append(shutil.move(str(made), str(tmp_path / "study" / name)))
+    return folders
+
+
+def _list_form(folders, **overrides) -> FormState:
+    """
+    A form on the fitted start point listing ``folders``, as the adapter keeps it:
+    every folder checked, and the rows showing the first.
+    """
+    overrides.setdefault("output_dir", "/out")
+    rows = overrides.pop("fitted_rows", EMPTY_FITTED_ROWS)
+    form = FormState(start_from="fitted", **overrides)
+    checked = tuple(_checked(folder, form) for folder in folders)
+    return replace(form, fitted_folders=checked, fitted_rows=rows_for_folders(rows, checked))
+
+
+class TestFittedFolderList:
+    """Adding and removing fitted-maps folders (PRD 0031 decisions 1, 10, 11)."""
+
+    def test_added_folders_join_the_list_in_order(self, tmp_path):
+        a, b, c = _study(tmp_path, "a", "b", "c")
+
+        add = add_fitted_folders(_list_form([a]), [b, c])
+
+        assert (add.paths, add.refusal) == ((b, c), "")
+
+    def test_a_folder_already_listed_is_ignored(self, tmp_path):
+        a, b = _study(tmp_path, "a", "b")
+
+        add = add_fitted_folders(_list_form([a]), [a + "/", b, b])
+
+        assert (add.paths, add.refusal) == ((b,), "")
+
+    def test_several_folders_are_removed_at_once(self, tmp_path):
+        a, b, c, d = _list_form(_study(tmp_path, "a", "b", "c", "d")).fitted_folders
+
+        assert remove_fitted_folders((a, b, c, d), [2, 0]) == (b, d)
+
+    def test_a_second_folder_is_refused_while_a_row_is_picked_by_hand(self, tmp_path):
+        a, b = _study(tmp_path, "a", "b")
+        rows = pick_fitted_file(EMPTY_FITTED_ROWS, "tensor", "/elsewhere/t.nii.gz")
+
+        add = add_fitted_folders(_list_form([a], fitted_rows=rows), [b])
+
+        assert add.paths == ()
+        assert add.refusal == (
+            "A file picked by hand can't be applied to other folders. Clear every row "
+            "picked by hand (Tensor), then add the folder again."
+        )
+
+    def test_two_folders_at_once_are_refused_onto_rows_picked_by_hand(self, tmp_path):
+        a, b = _study(tmp_path, "a", "b")
+        rows = pick_fitted_file(EMPTY_FITTED_ROWS, "FA", "/elsewhere/fa.nii.gz")
+
+        assert add_fitted_folders(_list_form([], fitted_rows=rows), [a, b]).refusal
+
+    def test_the_first_folder_is_added_beside_rows_picked_by_hand(self, tmp_path):
+        (a,) = _study(tmp_path, "a")
+        rows = pick_fitted_file(EMPTY_FITTED_ROWS, "FA", "/elsewhere/fa.nii.gz")
+
+        add = add_fitted_folders(_list_form([], fitted_rows=rows), [a])
+
+        assert (add.paths, add.refusal) == ((a,), "")
+
+    def test_a_duplicate_is_ignored_not_refused(self, tmp_path):
+        (a,) = _study(tmp_path, "a")
+        rows = pick_fitted_file(EMPTY_FITTED_ROWS, "FA", "/elsewhere/fa.nii.gz")
+
+        add = add_fitted_folders(_list_form([a], fitted_rows=rows), [a])
+
+        assert (add.paths, add.refusal) == ((), "")
+
+    @pytest.mark.parametrize("count, enabled", [(0, True), (1, True), (2, False), (3, False)])
+    def test_browse_and_clear_are_enabled_with_at_most_one_folder(self, tmp_path, count, enabled):
+        folders = _study(tmp_path, "a", "b", "c")[:count]
+
+        assert can_pick_fitted_by_hand(_list_form(folders)) is enabled
+
+    def test_the_rows_show_the_first_folder(self, tmp_path):
+        a, b = _study(tmp_path, "a", "b")
+
+        rows = _list_form([b, a]).fitted_rows
+
+        assert _row(rows, "FA").path == f"{b}/scan7_FA.nii.gz"
+
+    def test_rows_picked_by_hand_outlive_the_last_folder(self, tmp_path):
+        (a,) = _study(tmp_path, "a")
+        rows = pick_fitted_file(EMPTY_FITTED_ROWS, "FA", "/elsewhere/fa.nii.gz")
+        form = _list_form([a], fitted_rows=rows)
+
+        left = rows_for_folders(form.fitted_rows, remove_fitted_folders(form.fitted_folders, [0]))
+
+        assert _paths(left) == {"FA": "/elsewhere/fa.nii.gz"}
+
+
+class TestFittedFolderSubjects:
+    """One subject per listed folder (PRD 0031 decision 4)."""
+
+    def test_each_folder_is_a_subject_with_its_own_paths(self, tmp_path):
+        folders = _study(tmp_path, "sub-01", "sub-02", suffixes=LAB_SUFFIXES)
+        form = _list_form(folders, alps_method="ALPS-LAB", reuse_warp=True)
+
+        subjects = fitted_subjects(form)
+
+        assert [(s.subject_id, s.folder_path) for s in subjects] == [
+            ("sub-01", folders[0]),
+            ("sub-02", folders[1]),
+        ]
+        assert [s.fitted_inputs for s in subjects] == [
+            {
+                "FA": f"{folder}/scan7_FA.nii.gz",
+                "tensor": f"{folder}/scan7_tensor.nii.gz",
+                "V1": f"{folder}/scan7_V1.nii.gz",
+                "warp": f"{folder}/registration/scan7_jhu2subject_warp_coef.nii.gz",
+            }
+            for folder in folders
+        ]
+        assert build_batch_state(form, subjects).subjects == subjects
+
+    def test_a_folder_with_no_fa_is_still_a_subject(self, tmp_path):
+        """Nothing is skipped: its issue blocks the run instead."""
+        (a,) = _study(tmp_path, "sub-01")
+        (b,) = _study(tmp_path, "sub-02", suffixes=("tensor", "V1"))
+
+        assert [s.subject_id for s in fitted_subjects(_list_form([a, b]))] == ["sub-01", "sub-02"]
+
+    def test_subject_ids_follow_the_id_depth_rule(self, tmp_path):
+        folders = _study(tmp_path, "sub-01", "sub-02")
+
+        ids = [s.subject_id for s in fitted_subjects(_list_form(folders, id_depth=2))]
+
+        assert ids == ["study_sub-01", "study_sub-02"]
+
+    def test_a_role_the_run_does_not_read_is_not_a_subjects_input(self, tmp_path):
+        folders = _study(tmp_path, "sub-01", "sub-02")
+
+        for subject in fitted_subjects(_list_form(folders, alps_method="ALPS-LAB")):
+            assert set(subject.fitted_inputs) == {"FA", "tensor", "V1"}
+
+
+def _statuses(form: FormState) -> list[str]:
+    return [view.status for view in fitted_folder_views(form, _fitted_start(form))]
+
+
+class TestFittedFolderViews:
+    """The folder list's rows: Subject ID | Folder | Status (PRD 0031 decisions 8, 9)."""
+
+    def test_each_folder_is_a_row_named_by_the_id_depth_rule(self, tmp_path):
+        folders = _study(tmp_path, "sub-01", "sub-02")
+        form = _list_form(folders, id_depth=2, reuse_warp=True)
+
+        assert fitted_folder_views(form, _fitted_start(form)) == [
+            FittedFolderView("study_sub-01", folders[0], ok=True, status="OK"),
+            FittedFolderView("study_sub-02", folders[1], ok=True, status="OK"),
+        ]
+
+    def test_a_missing_role_is_an_issue(self, tmp_path):
+        (a,) = _study(tmp_path, "sub-01")
+        (b,) = _study(tmp_path, "sub-02", suffixes=("FA", "V1"))
+
+        assert _statuses(_list_form([a, b], alps_method="ALPS-LAB", reuse_warp=True)) == [
+            "OK",
+            "Issue",
+        ]
+
+    def test_an_ambiguous_role_is_an_issue(self, tmp_path):
+        a, b = _study(tmp_path, "sub-01", "sub-02")
+        save_map(tmp_path / "study" / "sub-01" / "other_FA.nii.gz")
+
+        assert _statuses(_list_form([a, b], reuse_warp=True)) == ["Issue", "OK"]
+
+    def test_a_failed_header_check_is_an_issue(self, tmp_path):
+        a, b = _study(tmp_path, "sub-01", "sub-02")
+        save_map(tmp_path / "study" / "sub-02" / "scan7_FA.nii.gz", grid=(9, 9, 9))
+
+        assert _statuses(_list_form([a, b], reuse_warp=True)) == ["OK", "Issue"]
+
+    def test_a_role_the_run_does_not_read_is_no_issue(self, tmp_path):
+        folders = _study(tmp_path, "sub-01", "sub-02", suffixes=LAB_SUFFIXES)
+
+        lab = _list_form(folders, alps_method="ALPS-LAB", reuse_warp=True)
+        both = _list_form(folders, alps_method="Both", reuse_warp=True)
+
+        assert _statuses(lab) == ["OK", "OK"]
+        assert _statuses(both) == ["Issue", "Issue"]
+
+    def test_the_roles_read_follow_warp_reuse(self, tmp_path):
+        (with_warp,) = _study(tmp_path, "sub-01")
+        (with_dwi,) = _study(tmp_path, "sub-02", warp=False)
+        folders = [with_warp, with_dwi]
+
+        assert _statuses(_list_form(folders, reuse_warp=True)) == ["OK", "Issue"]
+        assert _statuses(_list_form(folders, reuse_warp=False)) == ["Issue", "OK"]
+
+    def test_no_brain_mask_is_no_issue(self, tmp_path):
+        """The one optional role: the run goes ahead without it."""
+        folders = _study(tmp_path, "sub-01", "sub-02")
+
+        assert _statuses(_list_form(folders, reuse_warp=True)) == ["OK", "OK"]
+
+    def test_a_single_folders_status_follows_its_rows(self, tmp_path):
+        """With one folder the rows are the input, a file picked by hand included."""
+        (a,) = _study(tmp_path, "sub-01")
+        save_map(tmp_path / "study" / "sub-01" / "other_FA.nii.gz")
+        form = _list_form([a], reuse_warp=True)
+        assert _statuses(form) == ["Issue"]
+
+        picked = pick_fitted_file(form.fitted_rows, "FA", f"{a}/scan7_FA.nii.gz")
+
+        assert _statuses(replace(form, fitted_rows=picked)) == ["OK"]
+
+    def test_a_single_folder_with_no_fa_is_named_by_its_own_path(self, tmp_path):
+        (a,) = _study(tmp_path, "sub-01", suffixes=("tensor", "V1"))
+        form = _list_form([a])
+
+        assert fitted_folder_views(form, _fitted_start(form)) == [
+            FittedFolderView("sub-01", a, ok=False, status="Issue")
+        ]
+
+    def test_no_folders_is_no_rows(self):
+        assert fitted_folder_views(_list_form([])) == []
+
+
+class TestFittedFolderReadiness:
+    """The readiness strip over two or more folders (PRD 0031 decision 12)."""
+
+    def test_clean_folders_are_ready_and_say_how_many(self, tmp_path):
+        form = _list_form(_study(tmp_path, "a", "b", "c"), reuse_warp=True)
+
+        readiness = _fitted_readiness(form)
+
+        assert readiness.can_run is True
+        assert readiness.ready_text == "Ready to run 3 subjects (ROI-only)"
+        assert _fitted_blockers(form) == []
+
+    def test_every_folder_issue_collapses_into_one_blocker(self, tmp_path):
+        (a,) = _study(tmp_path, "a")
+        b, c = _study(tmp_path, "b", "c", suffixes=("V1",))
+        save_map(tmp_path / "study" / "c" / "other_V1.nii.gz")
+        form = _list_form([a, b, c], reuse_warp=True)
+
+        assert _fitted_blockers(form) == _data_input("2 folders have issues")
+        assert _fitted_readiness(form).can_run is False
+        assert _fitted_readiness(form).all_subjects_valid is False
+
+    def test_one_folder_with_an_issue_is_worded_in_the_singular(self, tmp_path):
+        (a,) = _study(tmp_path, "a")
+        (b,) = _study(tmp_path, "b", suffixes=("V1",))
+
+        assert _fitted_blockers(_list_form([a, b], reuse_warp=True)) == _data_input(
+            "1 folder has issues"
+        )
+
+    def test_the_first_folders_rows_do_not_add_blockers_of_their_own(self, tmp_path):
+        (a,) = _study(tmp_path, "a", suffixes=("V1",))
+        (b,) = _study(tmp_path, "b")
+
+        assert _fitted_blockers(_list_form([a, b], reuse_warp=True)) == _data_input(
+            "1 folder has issues"
+        )
+
+    def test_the_output_folder_is_still_refused_inside_any_folder(self, tmp_path):
+        a, b = _study(tmp_path, "a", "b")
+        form = _list_form([a, b], reuse_warp=True, output_dir=f"{b}/results")
+
+        assert [blocker.text for blocker in _fitted_blockers(form)] == [
+            "Output folder would put results into a folder holding fitted inputs: "
+            "choose one elsewhere"
+        ]
+        assert _fitted_readiness(form).can_run is False
+
+    def test_the_first_folders_header_problems_reach_its_rows(self, tmp_path):
+        """With several folders the rows show the first one's own check."""
+        a, b = _study(tmp_path, "a", "b")
+        save_map(tmp_path / "study" / "a" / "scan7_L2.nii.gz", grid=(9, 9, 9))
+        form = _list_form([a, b], reuse_warp=True)
+
+        views = {view.role: view for view in fitted_row_views(form)}
+
+        assert views["L2"].status == "problem"
+        assert views["FA"].status == "found"
 
 
 class TestPreflightQuery:
