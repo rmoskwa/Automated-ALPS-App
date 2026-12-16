@@ -42,22 +42,31 @@ The engine has two, and neither is a client of the other.
   more than one tool: DTI fitting runs dwi2tensor and tensor2metric. Stages are named,
   never numbered, because which stages run depends on the protocol.
   _Avoid_: "stage N"; calling an input form or a results view a stage.
-- **ROI-only run** — a run that starts from a **fitted-maps folder** instead of raw
+- **ROI-only run** — a run that starts from **fitted inputs** instead of raw
   DWI, for a user who preprocessed and fitted elsewhere and wants only the automated
-  placement. Its stages are registration (skipped when the folder already holds a
+  placement. Its stages are registration (skipped when the fitted inputs include a
   warp), ROI placement and ALPS calculation; denoising, Gibbs ringing removal,
   preprocessing and DTI fitting never run. It is still a run: same batch route, same
   results on disk. Where a run starts is part of the protocol. One subject at a time.
   _Avoid_: ROI-only mode ("mode" already means placement mode and synB0 mode);
   confusing it with reanalysis, which re-places ROIs in place over an output
   directory a run already produced.
-- **Fitted-maps folder** — the input of an ROI-only run: one subject's DTI-fitting
-  outputs, named with the pipeline's own suffixes (`_FA`, `_tensor` in MRtrix
-  component order, `_V1`, and `_L2/_L3/_V2/_V3` for ALPS-PAS), plus either a
-  `registration/` warp or the preprocessed DWI and gradients needed to make one. It
-  is read-only input: the maps are copied into the run's output directory, and the
-  folder itself is never written to. Its path is run placement, not protocol.
+- **Fitted inputs** — the input of an ROI-only run: one file per role, each its own
+  path, wherever it lives. The roles are the maps (`FA`, `tensor` in MRtrix component
+  order, `V1`, and `L2/L3/V2/V3` for ALPS-PAS), plus either a registration warp (with
+  an optional brain mask) or the preprocessed DWI and gradients needed to make one.
+  Every file is read-only input: the maps are copied into the run's output directory
+  under the pipeline's own names, and no source directory is ever written to. The
+  paths are run placement, not protocol.
   _Avoid_: preprocessed folder (preprocessing is an earlier stage than fitting).
+- **Fitted-maps folder** — an optional folder that discovery searches to fill in the
+  fitted inputs by their name patterns. A convenience for users whose files sit
+  together; not itself the input.
+- **Name pattern** — the glob that discovery matches, relative to the fitted-maps
+  folder, to find one role's file: `*_FA.nii.gz` by default, `*_fractional.nii.gz` or
+  `dti_FA.nii.gz` for data named another way. Describes how the user's data is named,
+  so it is neither protocol nor run placement but a remembered user preference.
+  _Avoid_: extension (`_fractional` is not one); suffix (a pattern may be a prefix).
 - **Page** — one screen of the GUI that the user navigates to. A page may configure a
   stage, but it isn't one: Data Input, synB0-DISCO, Output Setup, Batch Results,
   Results Viewing, Quality Report and the Console are pages that are not stages. Pages
@@ -84,7 +93,7 @@ analysis shareable, and it is load-bearing wherever configuration is written to 
   collaborator unchanged. This is the only thing a **protocol file** carries.
   _Avoid_: config, settings, preset.
 - **Run placement** — where one invocation lands: the output directory, the staging
-  choice, and the fitted-maps folder of an ROI-only run. Machine- and invocation-specific, and never serialized into a protocol file.
+  choice, and the fitted inputs of an ROI-only run. Machine- and invocation-specific, and never serialized into a protocol file.
   _Avoid_: output config (that name already means the retention flags).
 - **Protocol hash** — a stable digest of a protocol, stored beside a subject's results
   so a later run can tell whether it was produced under the *same* analysis.
