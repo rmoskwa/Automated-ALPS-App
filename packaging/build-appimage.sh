@@ -10,7 +10,8 @@
 # Usage:
 #   packaging/build-appimage.sh [VERSION]
 #
-# VERSION defaults to `git describe` (tag-based) and falls back to "dev".
+# VERSION defaults to `git describe` over the version tags (v*) and falls back
+# to "dev". Other tags, such as the test-data release tags, are not versions.
 # Run from the repository root. Requires: python with the [build,gui] extras
 # installed, plus curl (to fetch appimagetool on first run).
 #
@@ -18,7 +19,7 @@
 set -euo pipefail
 
 ARCH="${ARCH:-x86_64}"
-VERSION="${1:-$(git describe --tags --always 2>/dev/null || echo dev)}"
+VERSION="${1:-$(git describe --tags --match 'v*' --always 2>/dev/null || echo dev)}"
 VERSION="${VERSION#v}" # strip a leading v (v0.1.0 -> 0.1.0)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

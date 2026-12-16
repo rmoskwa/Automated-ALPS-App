@@ -1,0 +1,32 @@
+# The tools the real-tool regression checks run, pinned (PRD 0029, decisions 10
+# and 17). A golden is generated only inside an environment built from this
+# file, and a version bump here is its own commit, which regenerates the goldens:
+#
+#   micromamba create -n dti-alps-tools -f tests/tool-environment.yml
+#   micromamba activate dti-alps-tools
+#   export FSLDIR=$CONDA_PREFIX             # activation does not set it
+#   pip install -e ".[dev]"
+#   pytest -m integration tests/test_golden_run.py --update-goldens
+#
+# FSL is installed at run time from its own channel under its own licence
+# (non-commercial use) and is never bundled into an artifact.
+#
+# What is here is what an ROI-only run needs: applywarp (fsl-fugue) executes;
+# flirt, fnirt and invwarp (fsl-fnirt) and fslmaths (fsl-avwutils) are what
+# preflight asks for. The four libraries are pinned because they do applywarp's
+# arithmetic.
+name: dti-alps-tools
+channels:
+  - https://fsl.fmrib.ox.ac.uk/fsldownloads/fslconda/public/
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - fsl-fugue=2201.4
+  - fsl-fnirt=2203.0
+  - fsl-flirt=2111.2
+  - fsl-avwutils=2209.2
+  - fsl-warpfns=2203.0
+  - fsl-basisfield=2203.1
+  - fsl-newimage=2203.12
+  - fsl-miscmaths=2203.2

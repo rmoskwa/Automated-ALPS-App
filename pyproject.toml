@@ -71,6 +71,13 @@ dti_alps = ["templates/*.nii.gz", "templates/NOTICE.md", "templates/LICENCE.FSL"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
+# The real-tool regression checks (PRD 0029) are opt-in: plain `pytest` stays
+# offline and tool-free. `pytest -m integration` runs them, fetching the
+# reference data if it is missing.
+addopts = "-m 'not integration'"
+markers = [
+    "integration: runs the real tools on fetched reference data (deselected by default)",
+]
 
 [tool.ruff]
 target-version = "py310"

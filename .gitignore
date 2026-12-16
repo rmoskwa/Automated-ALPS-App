@@ -12,9 +12,8 @@ dti_alps.egg-info
 # ----------------------------------
 JHU-ICBM-FA-1mm.nii.gz
 templates/test_shapes/*
-architecture-review-20260619-130927.html
 
-# Real subject-data volumes — keep local, never publish (sidecars stay committable)
+# Internal Only
 fixtures/**/*.nii.gz
 
 # PyInstaller / AppImage build output
