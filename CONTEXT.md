@@ -179,7 +179,10 @@ The artifact the engine writes and the viewer/reports read. Owned by
     `inspect_fitted_inputs(inputs, alps_method)`, `check_fitted_run` (the refusal
     before anything is written) and `import_fitted_maps` work from the mapping
     alone. `run_roles(alps_method, reuses_warp)` is the one home of which roles a
-    run reads (PRD 0030 decision 3). A `warp` path means the warp is reused. The output directory may not
+    run reads (PRD 0030 decision 3): the maps, then the warp and brain mask when
+    the warp is reused, or the preprocessed DWI and gradients when it is not. A
+    front end settles **warp reuse** before it builds the mapping, so in the
+    mapping a `warp` path means the warp is reused. The output directory may not
     be, be inside, or be the parent of any directory holding a fitted input, and
     the import logs every source path.
 
@@ -316,18 +319,24 @@ The typed protocol a background worker sends to a front end. Produced in `proces
     for the session and changes them only through `merge_discovery` (after the engine
     searched the fitted-maps folder), `pick_fitted_file` and `clear_fitted_row`:
     rows picked by hand win, discovery fills the rest, and clearing a row hands it
-    back to discovery. `read_fitted_roles` is the engine's `run_roles` asked with
-    the form's ALPS method and whether the warp row holds a file; `fitted_inputs`
-    (what `build_batch_state` puts in the batch config) is those rows' paths.
+    back to discovery. `FormState.reuse_warp` is **warp reuse**: the fitted-maps
+    panel's "Reuse each folder's registration warp" checkbox, off on every
+    launch, never saved and never in a protocol file (PRD 0031 decisions 7 and
+    15). `read_fitted_roles` is the engine's `run_roles` asked with the form's
+    ALPS method and that flag, never with what the warp row holds; `fitted_inputs`
+    (what `build_batch_state` puts in the batch config) is those rows' paths, so
+    a warp that is not reused is not a fitted input.
     `visible_fitted_roles` is wider: the maps the ALPS method reads and every
-    registration row, so choosing or clearing a warp never adds or removes a row.
+    registration row, so toggling warp reuse never adds or removes a row.
     A row shown but not read is drawn greyed out (`NOT_READ`), its path kept but
-    never read. The subject list is
+    never read: the warp and brain mask with warp reuse off, the preprocessed
+    DWI and gradients with it on. The subject list is
     `fitted_subjects(form_state)`: the FA row's directory, named by the ID-depth
     rule. A **FittedStart** the adapter passes in, like `missing_tools`, carries the
     engine's inspection of those fitted inputs and its output-refusal answer. Each
     missing or ambiguous role and each failed header check is its own Blocker
-    targeting Data Input; conditions of stages that will not run (readout, reverse
+    targeting Data Input, a warp that is to be reused and is not there among
+    them ("No registration warp to reuse"); conditions of stages that will not run (readout, reverse
     PE, synB0 folder) never block. `fitted_row_views`, `hidden_pages` and
     `preflight_query` are the other decisions the adapter delegates. The selector
     is never persisted: the app opens on raw DWI every launch.
@@ -346,8 +355,9 @@ The typed protocol a background worker sends to a front end. Produced in `proces
   prints a report and exits 3, the GUI raises a `NAV_NONE` Blocker that disables Run.
   The route matters (synB0 drops `dwifslpreproc` and demands `eddy`). So does the start
   point: an ROI-only run needs only the FSL registration and warp tools, plus
-  `dwi2mask` when the fitted inputs have no warp to reuse (`reuses_warp` is "the
-  `warp` role has a path"). The adapter does
+  `dwi2mask` when the warp is not reused (`reuses_warp` is **warp reuse**: the
+  GUI's `preflight_query` passes the form's flag, the CLI whether the folder
+  holds a warp). The adapter does
   the PATH probe and passes `missing_tools` in, keeping the form model pure.
 
 ## The readiness strip (GUI adapter)
