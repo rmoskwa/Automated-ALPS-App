@@ -134,6 +134,7 @@ from .form_model import (
     fitted_row_views,
     fitted_subjects,
     folder_selected_after_add,
+    folder_selected_after_remove,
     has_several_folders,
     hidden_pages,
     is_fitted,
@@ -141,7 +142,7 @@ from .form_model import (
     preflight_query,
     remove_fitted_folders,
     rows_for_folders,
-    selected_fitted_folder,
+    shown_fitted_folder,
     with_fitted_pattern,
 )
 from .pattern_settings import load_fitted_patterns, open_settings, save_fitted_patterns
@@ -499,7 +500,7 @@ class DTIALPSApplication(QMainWindow):
         # and like it never saved.
         self.fitted_folders: tuple[FittedFolder, ...] = ()
         # The list position of the folder the role table shows (PRD 0031
-        # decision 9); ``form_model.selected_fitted_folder`` keeps it in range.
+        # decision 9); ``form_model.shown_fitted_folder`` keeps it in range.
         self.selected_fitted_folder = 0
         # Each role's name pattern (PRD 0030 decision 10): remembered between
         # launches, so loaded here and saved on every change.
@@ -1385,10 +1386,9 @@ class DTIALPSApplication(QMainWindow):
         positions = {tree.indexOfTopLevelItem(item) for item in tree.selectedItems()}
         if not positions:
             return
+        self.selected_fitted_folder = folder_selected_after_remove(self._form_state(), positions)
         self.fitted_folders = remove_fitted_folders(self.fitted_folders, positions)
         self.fitted_rows = rows_for_folders(self.fitted_rows, self.fitted_folders)
-        # The folder that moved up into the first removed one's place.
-        self.selected_fitted_folder = min(positions)
         tree.clearSelection()
         self._update_run_button_state()
 
@@ -1499,8 +1499,12 @@ class DTIALPSApplication(QMainWindow):
                     item.setText(column, text)
                     item.setBackground(column, QBrush() if folder_view.ok else issue_bg)
                 item.setToolTip(1, folder_view.folder)
-            selected = tree.topLevelItem(selected_fitted_folder(form_state))
-            if selected is not None and tree.currentItem() is not selected:
+            selected = tree.topLevelItem(shown_fitted_folder(form_state))
+            # A Remove clears the selection but may leave the shown folder
+            # current, so the highlight is restored as well as the current row.
+            if selected is not None and (
+                tree.currentItem() is not selected or not selected.isSelected()
+            ):
                 tree.setCurrentItem(selected)
         finally:
             tree.blockSignals(False)

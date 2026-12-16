@@ -43,6 +43,7 @@ from dti_alps.gui.form_model import (
     fitted_row_views,
     fitted_subjects,
     folder_selected_after_add,
+    folder_selected_after_remove,
     hidden_pages,
     merge_discovery,
     pick_fitted_file,
@@ -1705,6 +1706,21 @@ class TestSelectedFolderTable:
         )
 
         assert folder_selected_after_add(form, _fitted_start(form)) == 0
+
+    def test_a_remove_keeps_the_selected_folder_selected(self, tmp_path):
+        form = _list_form(_study(tmp_path, "a", "b", "c", "d"), selected_fitted_folder=2)
+
+        assert folder_selected_after_remove(form, [0, 3]) == 1
+
+    def test_removing_the_selected_folder_selects_the_one_in_its_place(self, tmp_path):
+        form = _list_form(_study(tmp_path, "a", "b", "c", "d"), selected_fitted_folder=1)
+
+        assert folder_selected_after_remove(form, [2, 1]) == 1
+
+    def test_removing_the_selected_folder_at_the_end_selects_the_new_last(self, tmp_path):
+        form = _list_form(_study(tmp_path, "a", "b", "c"), selected_fitted_folder=2)
+
+        assert folder_selected_after_remove(form, [2]) == 1
 
     def test_with_one_folder_the_table_shows_the_rows(self, tmp_path):
         """As before the list: a file picked by hand shows, whatever is selected."""

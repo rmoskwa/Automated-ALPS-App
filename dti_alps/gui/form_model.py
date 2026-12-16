@@ -398,7 +398,8 @@ class FormState:
     fitted_folders: tuple[FittedFolder, ...] = ()
     fitted_rows: tuple[FittedRow, ...] = EMPTY_FITTED_ROWS
     # The list position of the folder the role table shows while two or more
-    # are listed (:func:`selected_fitted_folder`). Ignored with at most one.
+    # are listed, as the user left it (:func:`shown_fitted_folder` keeps it in
+    # range). Ignored with at most one.
     selected_fitted_folder: int = 0
     # Warp reuse (PRD 0031 decision 7): the one choice, for the whole run, of
     # reading the warp (and brain mask) from the fitted inputs instead of
@@ -691,22 +692,44 @@ def _shown_rows(
     The rows the role table shows, and the engine's inspection of their files.
 
     With two or more folders listed, the selected folder's
-    (:func:`selected_fitted_folder`): its discovery and its own check. Otherwise
+    (:func:`shown_fitted_folder`): its discovery and its own check. Otherwise
     the form's rows, inspected as ``fitted`` says.
     """
     if has_several_folders(form_state):
-        folder = form_state.fitted_folders[selected_fitted_folder(form_state)]
-        return merge_discovery(EMPTY_FITTED_ROWS, folder.discovery), folder.inspection
+        folder = form_state.fitted_folders[shown_fitted_folder(form_state)]
+        return _folder_rows(folder), folder.inspection
     return form_state.fitted_rows, fitted.inspection
 
 
-def selected_fitted_folder(form_state: FormState) -> int:
+def _folder_rows(folder: FittedFolder) -> tuple[FittedRow, ...]:
+    """The rows a listed folder shows: its discovery, with nothing picked by hand."""
+    return merge_discovery(EMPTY_FITTED_ROWS, folder.discovery)
+
+
+def shown_fitted_folder(form_state: FormState) -> int:
     """
-    The list position of the folder the role table shows: the form's selection,
-    kept inside the list (the last folder when the selection is past its end).
+    The list position of the folder the role table shows: the form's
+    ``selected_fitted_folder``, kept inside the list (the last folder when the
+    selection is past its end).
     """
     last = max(len(form_state.fitted_folders) - 1, 0)
     return min(max(form_state.selected_fitted_folder, 0), last)
+
+
+def folder_selected_after_remove(form_state: FormState, positions: Collection[int]) -> int:
+    """
+    The list position to select once the folders at ``positions`` are removed.
+
+    A selected folder that is kept stays selected, at its new position. A
+    removed one gives way to the folder that moves up into the first removed
+    place, or the new last folder when nothing does.
+    """
+    removed = set(positions)
+    selected = shown_fitted_folder(form_state)
+    anchor = selected if selected not in removed else min(removed)
+    at = anchor - sum(1 for p in removed if p < anchor)
+    left = len(form_state.fitted_folders) - len(removed)
+    return min(at, max(left - 1, 0))
 
 
 def fitted_row_views(
@@ -809,8 +832,7 @@ def _issue_summary(views: Sequence[FittedRowView]) -> str:
 
 def _folder_summary(form_state: FormState, folder: FittedFolder) -> str:
     """:func:`_issue_summary` of a listed folder, judged by the engine's check of it."""
-    rows = merge_discovery(EMPTY_FITTED_ROWS, folder.discovery)
-    return _issue_summary(_row_views(form_state, rows, folder.inspection))
+    return _issue_summary(_row_views(form_state, _folder_rows(folder), folder.inspection))
 
 
 def fitted_folder_views(
