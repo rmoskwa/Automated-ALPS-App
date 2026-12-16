@@ -198,12 +198,56 @@ def _qt_name_filter(filetypes: list | None) -> str:
     return ";;".join(f"{label} ({patterns})" for label, patterns in filetypes)
 
 
-# One line per option, shown under the ROI tab's method choices for the one selected.
+def _sym(symbol: str, subscript: str) -> str:
+    """An italic symbol with a subscript, in Qt rich text."""
+    return f"<i>{symbol}</i><sub>{subscript}</sub>"
+
+
+def _alps_equation(name: str, numerator: str, denominator: str) -> str:
+    """``name = numerator / denominator`` as a stacked fraction, in Qt rich text."""
+    return (
+        "<table cellspacing='0' cellpadding='2' style='margin-top: 4px'><tr>"
+        f"<td rowspan='2' valign='middle'>{name}&nbsp;=&nbsp;</td>"
+        "<td align='center' style='border-bottom: 1px solid gray'>"
+        f"&nbsp;{numerator}&nbsp;</td></tr>"
+        f"<tr><td align='center'>&nbsp;{denominator}&nbsp;</td></tr></table>"
+    )
+
+
+# The index each ALPS method computes, as its paper prints it: ALPS-LAB is Taoka's
+# original DTI-ALPS index; ALPS-PAS is Ajouz et al., Magn Reson Med 2026;95:1110 (eq. 4).
+_ALPS_LAB_EQUATION = _alps_equation(
+    "ALPS-LAB",
+    f"mean({_sym('D', 'xx,proj')}, {_sym('D', 'xx,assoc')})",
+    f"mean({_sym('D', 'yy,proj')}, {_sym('D', 'zz,assoc')})",
+)
+_ALPS_PAS_EQUATION = _alps_equation(
+    "ALPS-PAS",
+    f"mean({_sym('λ', 'x,proj')}, {_sym('λ', 'x,assoc')})",
+    f"mean({_sym('λ', 'y,proj')}, {_sym('λ', 'z,assoc')})",
+)
+# Opens on an empty line; it takes two <br>, since Qt drops the first one after a table.
+_ALPS_PAS_TERMS = (
+    f"<br><br>{_sym('λ', 'x')} is whichever of {_sym('λ', '2')}, {_sym('λ', '3')} has its eigenvector "
+    f"closer to the x axis; {_sym('λ', 'y')} (projection) or {_sym('λ', 'z')} (association) "
+    "is the other."
+)
+
+# Shown under the ROI tab's method choices for the one selected: a line of prose, then
+# for the ALPS method its equation, set off by a blank line on each side.
 # Keys are the engine's closed vocabularies (ALPS_METHODS, ROI_METHOD_OPTIONS).
 _ALPS_METHOD_HINTS = {
-    "ALPS-LAB": "Uses the tensor diagonal (Dxx, Dyy, Dzz) in scanner axes.",
-    "ALPS-PAS": "Uses the eigenvalues, sorted by their eigenvector directions.",
-    "Both": "Calculates and reports ALPS-LAB and ALPS-PAS side by side.",
+    "ALPS-LAB": (
+        f"Uses the tensor diagonal (Dxx, Dyy, Dzz) in scanner axes.<br>{_ALPS_LAB_EQUATION}"
+    ),
+    "ALPS-PAS": (
+        "Uses the eigenvalues, sorted by their eigenvector directions.<br>"
+        f"{_ALPS_PAS_EQUATION}{_ALPS_PAS_TERMS}"
+    ),
+    "Both": (
+        "Calculates and reports ALPS-LAB and ALPS-PAS side by side.<br>"
+        f"{_ALPS_LAB_EQUATION}{_ALPS_PAS_EQUATION}{_ALPS_PAS_TERMS}"
+    ),
 }
 _ROI_METHOD_HINTS = {
     "Standard": "Places each ROI at its template position.",
@@ -1750,6 +1794,7 @@ class DTIALPSApplication(QMainWindow):
         self.alps_method_choice = _SegmentedChoice(config.ALPS_METHODS)
         box.addWidget(self.alps_method_choice)
         alps_desc = self._hint_label()
+        alps_desc.setTextFormat(Qt.RichText)  # the hint carries a typeset equation
         box.addWidget(alps_desc)
         self.alps_method_choice.currentTextChanged.connect(
             lambda m: alps_desc.setText(_ALPS_METHOD_HINTS[m])
