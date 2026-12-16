@@ -51,3 +51,48 @@ gh release create test-data-v1 ASSETS/thp0001-fitted-maps.tar.gz \
 ```
 
 `--prerelease` keeps it from becoming the repository's latest release.
+
+## Smoke run: ds008695 sub-01 (`ds008695-smoke-subject.tar.gz`, tag `test-data-v1`)
+
+Subject `sub-01`, session `ses-01` of OpenNeuro dataset
+[ds008695](https://openneuro.org/datasets/ds008695) ("Multi-b-value longitudinal
+test-retest diffusion MRI brain dataset", doi:10.18112/openneuro.ds008695.v1.0.1),
+released under CC0. The dataset asks that this paper be cited:
+
+> Pieciak T, Guadilla I, Ciupek D, Navarro-González R, Merino-Caviedes S,
+> Villacorta-Aylagas P, Magdaleno Humayor L, Villa Aparicio M, Rueda-Ramos J,
+> Santiesteban Mendo R, Moro Boyero R, Tristán Vega A. A multi-b-value test-retest
+> diffusion MRI brain dataset for model validation and reproducibility assessment.
+> 2026. doi:10.64898/2026.08.23.746449
+
+The asset is a raw subject folder named `sub-01`: the session's AP series as the whole
+brain resampled to 3 mm (80 × 80 × 46), keeping three b=0 volumes and sixteen directions
+of the b=900 shell (the session has no b=1000), and its single reverse-PE b=0 volume on
+the same grid, each with its gradient table and a sidecar cut down to the phase-encoding
+direction and readout time. `derive_ds008695.py` makes it. It is small so that a run from
+raw DWI takes minutes; the values such a run produces mean nothing.
+
+The JHU FA template the smoke run registers to is not part of the asset or of the
+repository. It comes from FSL's atlas package, installed with the tools from
+`tests/tool-environment.yml`.
+
+### Rebuilding it
+
+With the session's `dwi` folder downloaded from ds008695 (no external tool is needed):
+
+```sh
+python -m tests.reference_data.derive_ds008695 DS008695/sub-01/ses-01/dwi ASSETS
+```
+
+The archive depends on the versions of numpy, scipy and nibabel that wrote it. If the
+SHA-256 the script prints is not the committed one, the rebuild is new data: give it a
+new tag and commit the digest.
+
+### Publishing it
+
+The maintainer adds it to the release by hand. Nothing already there is replaced:
+
+```sh
+gh release upload test-data-v1 ASSETS/ds008695-smoke-subject.tar.gz \
+  --repo rmoskwa/Automated-ALPS-App
+```
