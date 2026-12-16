@@ -29,6 +29,7 @@ resolved by taking the first.
 """
 
 import glob
+import gzip
 import os
 import shutil
 from collections.abc import Callable, Mapping
@@ -98,6 +99,9 @@ _ORDER_CHECK_MAGNITUDE_FACTOR = 4.0
 # How far two affines may differ, element by element, and still be one grid.
 _AFFINE_TOLERANCE = 1e-3
 _TRANSFORMED_GLOB = "{prefix}_*_transformed.nii.gz"
+_GZIP_MAGIC = b"\x1f\x8b"
+# zlib's own default, not Python's 9: far quicker on a large warp, little bigger.
+_GZIP_LEVEL = 6
 
 
 class FittedMapsError(Exception):
@@ -505,7 +509,8 @@ def import_fitted_maps(
     Copy the fitted maps in ``state.fitted_inputs`` into the subject's output folder.
 
     Each map is renamed to ``{subject_id}_{role}.nii.gz`` (the paths
-    ``state.setup_output_paths`` resolved). Copy is by protocol, not by what
+    ``state.setup_output_paths`` resolved); an uncompressed ``.nii`` source is
+    gzip-compressed on the way, so the copy is what its name says. Copy is by protocol, not by what
     was selected: the ALPS-PAS maps are imported only when the ALPS method
     needs them, because adaptive placement penalises crossing fibres whenever
     L2 and L3 exist, and an ALPS-LAB result must not depend on what else the
@@ -564,9 +569,28 @@ def import_fitted_maps(
             log(f"  Removed {os.path.basename(path)} left by an earlier run")
 
     for destination, source in copies.items():
-        shutil.copyfile(source, destination)
+        _copy_gzipped(source, destination)
         log(f"  {os.path.basename(source)} -> {os.path.basename(destination)}")
     return inspection
+
+
+def _copy_gzipped(source: str, destination: str) -> None:
+    """
+    Copy ``source`` to ``destination``, a ``.nii.gz`` path, as gzip.
+
+    A source that is gzip already is copied byte for byte; any other (an
+    uncompressed ``.nii``) is compressed on the way. The source is only read.
+    """
+    with open(source, "rb") as src:
+        compressed = src.read(len(_GZIP_MAGIC)) == _GZIP_MAGIC
+        src.seek(0)
+        opened = (
+            open(destination, "wb")
+            if compressed
+            else gzip.open(destination, "wb", compresslevel=_GZIP_LEVEL)
+        )
+        with opened as dst:
+            shutil.copyfileobj(src, dst)
 
 
 def check_tensor_order(tensor_path: str, fa_path: str, mask_path: str | None) -> None:

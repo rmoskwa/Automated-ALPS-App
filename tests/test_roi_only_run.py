@@ -731,3 +731,51 @@ class TestFittedInputsAcrossDirectories:
         assert success, logs(messages)
         for role in ("L2", "L3"):
             assert (output / SUBJECT / f"{SUBJECT}_{role}.nii.gz").is_file()
+
+
+def uncompress(path: str) -> str:
+    """Replace a ``.nii.gz`` file with the same image as an uncompressed ``.nii``."""
+    target = path.removesuffix(".gz")
+    nib.save(nib.load(path), target)
+    Path(path).unlink()
+    return target
+
+
+@pytest.mark.usefixtures("fsl_present")
+class TestUncompressedFittedInputs:
+    """A ``.nii`` source is gzip-compressed on import; the source is only read."""
+
+    def run_with_nii_fa_and_tensor(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        inputs = discover_fitted_inputs(str(folder), "Both").paths
+        for role in ("FA", "tensor"):
+            inputs[role] = uncompress(inputs[role])
+        before = snapshot(folder)
+        output = tmp_path / "out"
+        config = BatchConfig(start_from="fitted", fitted_inputs=inputs, output_dir=str(output))
+        success, state, _, messages = run_fitted(config)
+        return success, state, messages, inputs, before, output / SUBJECT
+
+    def test_the_run_succeeds_and_the_imported_copies_are_gzip_nifti(self, tmp_path):
+        success, state, messages, inputs, _, subject_dir = self.run_with_nii_fa_and_tensor(tmp_path)
+
+        assert success, logs(messages)
+        assert state.results[0].alps_lab_bilateral is not None
+        for role in ("FA", "tensor"):
+            imported = subject_dir / f"{SUBJECT}_{role}.nii.gz"
+            assert imported.read_bytes()[:2] == b"\x1f\x8b"
+            np.testing.assert_array_equal(
+                np.asanyarray(nib.load(imported).dataobj),
+                np.asanyarray(nib.load(inputs[role]).dataobj),
+            )
+
+    def test_the_source_directory_is_byte_identical_afterwards(self, tmp_path):
+        _, _, _, inputs, before, _ = self.run_with_nii_fa_and_tensor(tmp_path)
+
+        assert snapshot(Path(inputs["FA"]).parent) == before
+
+    def test_a_gzip_source_is_still_copied_as_is(self, tmp_path):
+        _, _, _, inputs, _, subject_dir = self.run_with_nii_fa_and_tensor(tmp_path)
+
+        imported = subject_dir / f"{SUBJECT}_V1.nii.gz"
+        assert imported.read_bytes() == Path(inputs["V1"]).read_bytes()
