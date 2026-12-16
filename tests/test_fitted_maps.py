@@ -12,6 +12,7 @@ import nibabel as nib
 import numpy as np
 import pytest
 
+from dti_alps.processing.discovery import SubjectFiles
 from dti_alps.processing.fitted_maps import (
     AMBIGUOUS,
     DEFAULT_PATTERNS,
@@ -531,70 +532,74 @@ class TestHeaderChecks:
         assert problem.path == inputs["FA"]
 
 
+def _subject(inputs) -> SubjectFiles:
+    """The subject ``sub-01``, carrying ``inputs`` as its fitted inputs."""
+    return SubjectFiles(folder_path="", subject_id="sub-01", fitted_inputs=dict(inputs))
+
+
 class TestCheckFittedRun:
     """The refusal both front ends reach before anything is written."""
 
-    def _config(self, folder, output, **overrides):
-        """A run from ``folder`` the way a front end starts one, and its discovery."""
+    def _run(self, folder, output, **overrides):
+        """A run from ``folder`` the way a front end starts one: config, subject, discovery."""
         config = BatchConfig(start_from="fitted", output_dir=str(output), **overrides)
         discovery = discover_fitted_inputs(str(folder), config.alps_method)
-        config.fitted_inputs = discovery.paths
-        return config, discovery
+        return config, _subject(discovery.paths), discovery
 
     def test_a_complete_folder_passes(self, tmp_path):
         folder = make_folder(tmp_path)
 
-        config, discovery = self._config(folder, tmp_path / "out")
+        config, subject, discovery = self._run(folder, tmp_path / "out")
 
-        inspection = check_fitted_run(config, "sub-01", discovery)
+        inspection = check_fitted_run(config, subject, discovery)
 
         assert inspection.reuses_warp is True
 
     def test_a_missing_file_is_named(self, tmp_path):
         folder = make_folder(tmp_path, suffixes=("FA", "V1"))
-        config, discovery = self._config(folder, tmp_path / "out", alps_method="ALPS-LAB")
+        config, subject, discovery = self._run(folder, tmp_path / "out", alps_method="ALPS-LAB")
 
         with pytest.raises(FittedMapsError, match=r"\*_tensor\.nii\.gz"):
-            check_fitted_run(config, "sub-01", discovery)
+            check_fitted_run(config, subject, discovery)
 
     def test_a_missing_role_is_named_without_a_discovery(self, tmp_path):
         folder = make_folder(tmp_path, suffixes=("FA", "V1"))
-        config, _ = self._config(folder, tmp_path / "out", alps_method="ALPS-LAB")
+        config, subject, _ = self._run(folder, tmp_path / "out", alps_method="ALPS-LAB")
 
         with pytest.raises(FittedMapsError, match="missing: tensor"):
-            check_fitted_run(config, "sub-01")
+            check_fitted_run(config, subject)
 
     def test_an_ambiguous_file_names_its_matches(self, tmp_path):
         folder = make_folder(tmp_path)
         (folder / "other_V1.nii.gz").write_bytes(b"")
-        config, discovery = self._config(folder, tmp_path / "out")
+        config, subject, discovery = self._run(folder, tmp_path / "out")
 
         with pytest.raises(FittedMapsError, match=r"other_V1\.nii\.gz"):
-            check_fitted_run(config, "sub-01", discovery)
+            check_fitted_run(config, subject, discovery)
 
     def test_a_header_problem_names_the_file(self, tmp_path):
         folder = make_folder(tmp_path)
         save_map(folder / "scan7_tensor.nii.gz", volumes=3)
-        config, discovery = self._config(folder, tmp_path / "out")
+        config, subject, discovery = self._run(folder, tmp_path / "out")
 
         for found in (discovery, None):
             with pytest.raises(FittedMapsError, match=r"scan7_tensor\.nii\.gz.*6 volumes"):
-                check_fitted_run(config, "sub-01", found)
+                check_fitted_run(config, subject, found)
 
     def test_a_folder_without_a_warp_passes_when_it_holds_the_dwi(self, tmp_path):
         folder = make_folder(tmp_path, warp=False)
-        config, discovery = self._config(folder, tmp_path / "out")
+        config, subject, discovery = self._run(folder, tmp_path / "out")
 
-        inspection = check_fitted_run(config, "sub-01", discovery)
+        inspection = check_fitted_run(config, subject, discovery)
 
         assert inspection.reuses_warp is False
 
     def test_neither_a_warp_nor_the_dwi_names_every_missing_file(self, tmp_path):
         folder = make_folder(tmp_path, warp=False, dwi=())
-        config, discovery = self._config(folder, tmp_path / "out")
+        config, subject, discovery = self._run(folder, tmp_path / "out")
 
         with pytest.raises(FittedMapsError) as refusal:
-            check_fitted_run(config, "sub-01", discovery)
+            check_fitted_run(config, subject, discovery)
 
         message = str(refusal.value)
         for pattern in ("*_dwi_preproc.nii.gz", "*_bvecs_preproc", "*_bvals_preproc"):
@@ -606,19 +611,19 @@ class TestCheckFittedRun:
         for name in DWI_NAMES:  # everything a registration would need is there too
             (folder / f"scan7_{name}").write_bytes(b"")
         (folder / "registration" / f"old_{WARP}.nii.gz").write_bytes(b"")
-        config, discovery = self._config(folder, tmp_path / "out")
+        config, subject, discovery = self._run(folder, tmp_path / "out")
 
         with pytest.raises(FittedMapsError, match="ambiguous"):
-            check_fitted_run(config, "sub-01", discovery)
+            check_fitted_run(config, subject, discovery)
 
     @pytest.mark.parametrize("where", ["folder", "parent", "inside"])
     def test_output_must_not_be_the_source(self, tmp_path, where):
         folder = make_folder(tmp_path)
         output = {"folder": folder, "parent": folder.parent, "inside": folder / "results"}[where]
-        config, discovery = self._config(folder, output)
+        config, subject, discovery = self._run(folder, output)
 
         with pytest.raises(FittedMapsError, match="output directory"):
-            check_fitted_run(config, "sub-01", discovery)
+            check_fitted_run(config, subject, discovery)
 
     @pytest.mark.parametrize("role", ["FA", "tensor", "warp"])
     @pytest.mark.parametrize("where", ["folder", "parent", "inside"])
@@ -626,26 +631,26 @@ class TestCheckFittedRun:
         inputs = scattered_inputs(tmp_path)
         source = Path(inputs[role]).parent
         output = {"folder": source, "parent": source.parent, "inside": source / "results"}[where]
-        config = BatchConfig(start_from="fitted", fitted_inputs=inputs, output_dir=str(output))
+        config = BatchConfig(start_from="fitted", output_dir=str(output))
 
         with pytest.raises(FittedMapsError, match="output directory"):
-            check_fitted_run(config, "sub-01")
+            check_fitted_run(config, _subject(inputs))
 
     def test_no_inputs_given(self, tmp_path):
         config = BatchConfig(start_from="fitted", output_dir=str(tmp_path / "out"))
 
         with pytest.raises(FittedMapsError, match="missing: FA"):
-            check_fitted_run(config, "sub-01")
+            check_fitted_run(config, _subject({}))
 
     def test_a_subject_folder_linked_to_the_source_is_refused(self, tmp_path):
         folder = make_folder(tmp_path)
         output = tmp_path / "out"
         output.mkdir()
         (output / "sub-01").symlink_to(folder, target_is_directory=True)
-        config, discovery = self._config(folder, output)
+        config, subject, discovery = self._run(folder, output)
 
         with pytest.raises(FittedMapsError, match="output directory"):
-            check_fitted_run(config, "sub-01", discovery)
+            check_fitted_run(config, subject, discovery)
 
 
 class TestOutputEntersFittedInputs:

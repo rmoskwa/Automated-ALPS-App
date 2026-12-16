@@ -5,8 +5,9 @@ The protocol file: a portable, shareable serialization of *what the analysis is*
 analysis is -- where the run starts, which stages run, the acquisition
 parameters, the eight per-stage tool-option dicts, the ROI geometry, the ALPS
 method, which outputs to keep. It is portable, shareable, citable. **Run placement** is where this particular
-invocation lands -- ``output_dir``, staging, the fitted inputs of an
-ROI-only run -- and is machine-specific.
+invocation lands -- ``output_dir`` and staging -- and is machine-specific. (The
+fitted inputs of an ROI-only run are run placement too, but each subject
+carries its own: they are not in ``BatchConfig`` at all.)
 
 This module serializes the first set only. That is what lets a
 ``study-protocol.json`` be attached to a methods section or handed to a
@@ -94,7 +95,11 @@ PROTOCOL_FIELDS = frozenset(
 )
 
 #: Where *this invocation* lands. Omitted on write, ignored on read.
-RUN_FIELDS = frozenset({"output_dir", "staging_enabled", "staging_dir", "fitted_inputs"})
+RUN_FIELDS = frozenset({"output_dir", "staging_enabled", "staging_dir"})
+
+#: Keys a protocol file is refused for as run placement: the fields above, and
+#: the fitted inputs, which are placement too but live on each subject.
+_PLACEMENT_KEYS = RUN_FIELDS | {"fitted_inputs"}
 
 # The nested dataclasses a reader must rebuild explicitly: `asdict` flattens them
 # to plain dicts on the way out, and `BatchConfig(**data)` would otherwise leave
@@ -203,7 +208,7 @@ def read_protocol(path: str | Path, base: BatchConfig | None = None) -> BatchCon
 
     unknown = set(document) - PROTOCOL_FIELDS
     if unknown:
-        placement = sorted(unknown & RUN_FIELDS)
+        placement = sorted(unknown & _PLACEMENT_KEYS)
         if placement:
             raise ProtocolError(
                 f"Protocol file {path} carries run-placement key(s) "

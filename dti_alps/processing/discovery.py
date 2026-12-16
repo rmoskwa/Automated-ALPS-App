@@ -295,6 +295,9 @@ class SubjectFiles:
         Path to BIDS JSON sidecar (optional)
     reverse_pe_path : str or None
         Path to reverse phase encoding image (optional)
+    fitted_inputs : dict
+        The subject's fitted inputs in an ROI-only run: role -> resolved path
+        (``fitted_maps.ROLES``). Empty on the raw start point.
     """
 
     folder_path: str
@@ -304,6 +307,7 @@ class SubjectFiles:
     bval_path: str | None = None
     json_sidecar_path: str | None = None
     reverse_pe_path: str | None = None
+    fitted_inputs: dict[str, str] = field(default_factory=dict)
     validation_errors: list[str] = field(default_factory=list)
 
     @property

@@ -481,8 +481,9 @@ def build_config(args: argparse.Namespace) -> BatchConfig:
     if args.fitted:
         # Supplying the folder selects the start point, as --synb0-dir selects
         # its route. The reverse does not hold: see `execute`. The fitted
-        # inputs the folder holds are filled in by `resolve_fitted_inputs`,
-        # once the ALPS method that decides them is known.
+        # inputs the folder holds go onto the subject, not the configuration:
+        # `resolve_fitted_inputs` finds them once the ALPS method that decides
+        # them is known.
         config.start_from = START_FROM_FITTED
     config.staging_enabled = args.staging
     config.staging_dir = args.staging_dir
@@ -597,12 +598,17 @@ def resolve_subjects(
     )
 
     if args.fitted:
-        # An ROI-only subject is named by the directory its FA map is in. With
-        # no FA map there is no run either; the folder names the refusal.
+        # An ROI-only subject carries its own fitted inputs and is named by the
+        # directory its FA map is in. With no FA map there is no run either;
+        # the folder names the refusal.
         fa_path = (fitted_inputs or {}).get("FA")
         folder = os.path.dirname(fa_path) if fa_path else os.path.abspath(args.fitted)
         return [
-            SubjectFiles(folder_path=folder, subject_id=subject_id_from_path(folder, args.id_depth))
+            SubjectFiles(
+                folder_path=folder,
+                subject_id=subject_id_from_path(folder, args.id_depth),
+                fitted_inputs=dict(fitted_inputs or {}),
+            )
         ]
 
     if args.dwi:
@@ -628,17 +634,16 @@ def resolve_subjects(
 
 def resolve_fitted_inputs(args: argparse.Namespace, config: BatchConfig) -> "FittedDiscovery":
     """
-    Search the ``--fitted`` folder and give ``config`` the fitted inputs found.
+    Search the ``--fitted`` folder for the subject's fitted inputs.
 
     Discovery uses the default name patterns, so the folder is read exactly as
-    it was when it was the run's input itself. Returns the discovery, which
-    says what was missing or ambiguous and so has no path in the mapping.
+    it was when it was the run's input itself. Returns the discovery: its
+    ``paths`` are the mapping the subject carries, and it says what was missing
+    or ambiguous and so has no path there.
     """
     from ..processing.fitted_maps import discover_fitted_inputs
 
-    discovery = discover_fitted_inputs(os.path.abspath(args.fitted), config.alps_method)
-    config.fitted_inputs = discovery.paths
-    return discovery
+    return discover_fitted_inputs(os.path.abspath(args.fitted), config.alps_method)
 
 
 def validate_data_flags(args: argparse.Namespace) -> str | None:
@@ -810,7 +815,7 @@ def execute(args: argparse.Namespace) -> int:
         )
 
     discovery = resolve_fitted_inputs(args, config) if from_fitted else None
-    subjects = resolve_subjects(args, config.fitted_inputs)
+    subjects = resolve_subjects(args, discovery.paths if discovery else None)
     if not subjects:
         return fail("no subjects found. Check the paths given to --subjects")
 
@@ -822,7 +827,7 @@ def execute(args: argparse.Namespace) -> int:
     inspection = None
     try:
         if from_fitted:
-            inspection = check_fitted_run(config, subjects[0].subject_id, discovery)
+            inspection = check_fitted_run(config, subjects[0], discovery)
         else:
             check_reverse_pe_available(subjects, config.rpe_scheme, config.use_synb0)
     except (MissingReversePeError, FittedMapsError) as err:
