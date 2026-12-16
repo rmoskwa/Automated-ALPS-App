@@ -8,16 +8,25 @@ written, and that the flags reach the engine.
 
 import json
 
+import nibabel as nib
 import numpy as np
 import pytest
 
 from dti_alps.cli import run as run_verb
-from dti_alps.cli.main import EXIT_OK, EXIT_PREFLIGHT, EXIT_USAGE, build_parser, main
+from dti_alps.cli.main import (
+    EXIT_FAILURES,
+    EXIT_OK,
+    EXIT_PREFLIGHT,
+    EXIT_USAGE,
+    build_parser,
+    main,
+)
 from dti_alps.processing import pipeline
 from dti_alps.processing.config_io import write_protocol
 from dti_alps.processing.registration.fsl import FSLRegistration
 from dti_alps.processing.state import BatchConfig
 from tests.test_roi_only_run import (
+    FSL_ORDER,
     GRID,
     SUBJECT,
     RegisteringToolRunner,
@@ -222,6 +231,105 @@ class TestOverrideFlags:
 
         assert run_verb.validate_data_flags(args) is None
         assert run_verb.fitted_overrides(args).patterns == {"warp": "reg/*a=b_warp.nii.gz"}
+
+
+class TestTensorOrderFlag:
+    """``--tensor-order``: the order the fitted tensor was written in."""
+
+    def _fsl_folder(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        tensor = folder / "scan7_tensor.nii.gz"
+        save_image(tensor, nib.load(tensor).get_fdata()[..., FSL_ORDER])
+        return folder
+
+    def _protocol(self, tmp_path, tensor_order):
+        protocol = tmp_path / "protocol.json"
+        write_protocol(protocol, BatchConfig(start_from="fitted", tensor_order=tensor_order))
+        return str(protocol)
+
+    def test_without_fitted_it_is_a_usage_error(self, capsys):
+        code = run_verb.execute(
+            _parse("--subjects", "/data", "--output", "/o", "--tensor-order", "fsl")
+        )
+
+        err = capsys.readouterr().err
+        assert code == EXIT_USAGE
+        assert err.startswith("ERROR:") and "--tensor-order" in err and "--fitted" in err
+
+    def test_an_unknown_order_is_refused_by_the_grammar(self, capsys):
+        with pytest.raises(SystemExit) as exit_info:
+            _parse("--fitted", "/f", "--output", "/o", "--tensor-order", "dtifit")
+
+        assert exit_info.value.code == EXIT_USAGE
+        assert "--tensor-order" in capsys.readouterr().err
+
+    def test_the_default_is_mrtrix(self, tmp_path):
+        config = run_verb.build_config(_parse("--fitted", str(tmp_path), "--output", "/o"))
+
+        assert config.tensor_order == "mrtrix"
+
+    def test_the_flag_reaches_the_batch_configuration(self, tmp_path):
+        args = _parse("--fitted", str(tmp_path), "--output", "/o", "--tensor-order", "fsl")
+
+        assert run_verb.build_config(args).tensor_order == "fsl"
+
+    def test_without_the_flag_the_protocol_governs(self, tmp_path):
+        args = _parse(
+            "--fitted", str(tmp_path), "--output", "/o",
+            "--config", self._protocol(tmp_path, "fsl"),
+        )  # fmt: skip
+
+        assert run_verb.build_config(args).tensor_order == "fsl"
+
+    def test_the_flag_wins_over_the_protocol(self, tmp_path):
+        args = _parse(
+            "--fitted", str(tmp_path), "--output", "/o",
+            "--config", self._protocol(tmp_path, "fsl"),
+            "--tensor-order", "mrtrix",
+        )  # fmt: skip
+
+        assert run_verb.build_config(args).tensor_order == "mrtrix"
+
+    def test_an_fsl_tensor_runs_with_the_fsl_order(self, tmp_path, toolchain):
+        folder = self._fsl_folder(tmp_path)
+        output = tmp_path / "out"
+
+        code = run_verb.execute(
+            _parse("--fitted", str(folder), "--output", str(output), "--tensor-order", "fsl")
+        )
+
+        assert code == EXIT_OK
+        marker = json.loads((output / SUBJECT / "alps_result.json").read_text())
+        assert marker["status"] == "completed"
+
+    def test_an_fsl_tensor_fails_without_the_flag(self, tmp_path, toolchain):
+        folder = self._fsl_folder(tmp_path)
+        output = tmp_path / "out"
+
+        code = run_verb.execute(_parse("--fitted", str(folder), "--output", str(output)))
+
+        assert code == EXIT_FAILURES
+        (log,) = output.glob("dti_alps_*.log")
+        assert "choose FSL tensor order" in log.read_text()
+
+    @pytest.mark.parametrize(
+        "argv, line",
+        [
+            ((), "tensor order: MRtrix"),
+            (
+                ("--tensor-order", "fsl"),
+                "tensor order: FSL (rewritten into MRtrix order on import)",
+            ),
+        ],
+    )
+    def test_dry_run_names_the_order(self, tmp_path, toolchain, capsys, argv, line):
+        folder = make_fitted_folder(tmp_path)
+
+        run_verb.execute(
+            _parse("--fitted", str(folder), "--output", str(tmp_path / "out"), "--dry-run", *argv)
+        )
+
+        assert line in capsys.readouterr().out
 
 
 class TestConfig:
@@ -821,3 +929,5 @@ class TestHelp:
         for naming in ("*_FA", "*_tensor", "*_V1", ".nii.gz", "*_jhu2subject_warp_coef"):
             assert naming in text
         assert "MRtrix component order (D11, D22, D33, D12, D13, D23)" in text
+        assert "--tensor-order {mrtrix,fsl}" in text
+        assert "(Dxx, Dxy, Dxz, Dyy, Dyz, Dzz)" in text
