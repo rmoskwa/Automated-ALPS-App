@@ -397,6 +397,9 @@ class FormState:
     # folder (:func:`rows_for_folders`).
     fitted_folders: tuple[FittedFolder, ...] = ()
     fitted_rows: tuple[FittedRow, ...] = EMPTY_FITTED_ROWS
+    # The list position of the folder the role table shows while two or more
+    # are listed (:func:`selected_fitted_folder`). Ignored with at most one.
+    selected_fitted_folder: int = 0
     # Warp reuse (PRD 0031 decision 7): the one choice, for the whole run, of
     # reading the warp (and brain mask) from the fitted inputs instead of
     # registering. Run placement, off on every launch: never saved, never in a
@@ -681,14 +684,29 @@ def _not_read_reason(role: str) -> str:
     return "not needed with warp reuse"
 
 
-def _rows_inspection(form_state: FormState, fitted: FittedStart) -> FittedInputsInspection:
+def _shown_rows(
+    form_state: FormState, fitted: FittedStart
+) -> tuple[tuple[FittedRow, ...], FittedInputsInspection]:
     """
-    The engine's inspection of the files the rows show: of the first folder
-    when two or more are listed, else ``fitted``'s, of :func:`fitted_inputs`.
+    The rows the role table shows, and the engine's inspection of their files.
+
+    With two or more folders listed, the selected folder's
+    (:func:`selected_fitted_folder`): its discovery and its own check. Otherwise
+    the form's rows, inspected as ``fitted`` says.
     """
     if has_several_folders(form_state):
-        return form_state.fitted_folders[0].inspection
-    return fitted.inspection
+        folder = form_state.fitted_folders[selected_fitted_folder(form_state)]
+        return merge_discovery(EMPTY_FITTED_ROWS, folder.discovery), folder.inspection
+    return form_state.fitted_rows, fitted.inspection
+
+
+def selected_fitted_folder(form_state: FormState) -> int:
+    """
+    The list position of the folder the role table shows: the form's selection,
+    kept inside the list (the last folder when the selection is past its end).
+    """
+    last = max(len(form_state.fitted_folders) - 1, 0)
+    return min(max(form_state.selected_fitted_folder, 0), last)
 
 
 def fitted_row_views(
@@ -696,6 +714,9 @@ def fitted_row_views(
 ) -> list[FittedRowView]:
     """
     The fitted-input rows Data Input shows, in order, each with its status.
+
+    With two or more folders they are the selected folder's (PRD 0031
+    decision 9); otherwise the form's own rows.
 
     A row the run does not read is :data:`NOT_READ`, saying why, whatever it
     holds. Of the others, a row with a file is ``FOUND`` (saying so when it was
@@ -705,12 +726,21 @@ def fitted_row_views(
     reused), or a :data:`CHECK_NOTE` when the run goes ahead without it, as it
     does without a brain mask.
     """
-    inspection = _rows_inspection(form_state, fitted or FittedStart())
+    rows, inspection = _shown_rows(form_state, fitted or FittedStart())
+    return _row_views(form_state, rows, inspection)
+
+
+def _row_views(
+    form_state: FormState, rows: tuple[FittedRow, ...], inspection: FittedInputsInspection
+) -> list[FittedRowView]:
+    """:func:`fitted_row_views` of the given ``rows`` and the inspection of their files."""
     searched = bool(form_state.fitted_folders)
     read = read_fitted_roles(form_state)
+    by_hand = can_pick_fitted_by_hand(form_state)
+    by_role = {row.role: row for row in rows}
 
     def view(role: str) -> FittedRowView:
-        row = _fitted_row(form_state, role)
+        row = by_role[role]
         problems = [p.message for p in inspection.header_problems if p.path == row.path]
         if role not in read:
             status, detail = NOT_READ, _not_read_reason(role)
@@ -724,10 +754,8 @@ def fitted_row_views(
             detail = f"optional: more than one match ({_match_names(row)}), so none is used"
         elif row.matches:
             status = AMBIGUOUS
-            detail = (
-                f"more than one match ({_match_names(row)}): "
-                "narrow the name pattern or pick one by hand"
-            )
+            fix = "narrow the name pattern" + (" or pick one by hand" if by_hand else "")
+            detail = f"more than one match ({_match_names(row)}): {fix}"
         elif role in OPTIONAL_ROLES:
             status, detail = CHECK_NOTE, "optional"
         elif searched:
@@ -743,7 +771,6 @@ def fitted_row_views(
 
 
 FOLDER_OK = "OK"
-FOLDER_ISSUE = "Issue"
 
 
 @dataclass(frozen=True)
@@ -751,8 +778,10 @@ class FittedFolderView:
     """
     One row of the fitted folder list, ready to draw: Subject ID | Folder | Status.
 
-    ``ok`` is the binary status; ``status`` is its wording (:data:`FOLDER_OK` or
-    :data:`FOLDER_ISSUE`).
+    ``ok`` is the binary status (PRD 0031 decision 8), which the adapter tints
+    amber when False. ``status`` is its wording: :data:`FOLDER_OK`, or a short
+    summary of the folder's issues, such as "2 missing, 1 ambiguous, header
+    mismatch".
     """
 
     subject_id: str
@@ -761,46 +790,64 @@ class FittedFolderView:
     status: str
 
 
-def _folder_has_issue(form_state: FormState, folder: FittedFolder) -> bool:
+def _issue_summary(views: Sequence[FittedRowView]) -> str:
     """
-    Whether ``folder`` has a folder issue (PRD 0031 decision 8): a role the run
-    reads is missing, ambiguous or fails the header check. The optional roles
-    never are: the run goes ahead without them.
+    What is wrong in one folder's role table, in a few words; empty when nothing
+    is. Only the rows that hold the run up count: missing, ambiguous and failed
+    header checks. A header problem is named, not counted: the table says where.
     """
-    inputs = fitted_folder_inputs(form_state, folder.discovery)
-    required = [r for r in read_fitted_roles(form_state) if r not in OPTIONAL_ROLES]
-    if any(role not in inputs for role in required):
-        return True
-    read_paths = set(inputs.values())
-    return any(p.path in read_paths for p in folder.inspection.header_problems)
+    statuses = [view.status for view in views]
+    parts = [
+        f"{statuses.count(status)} {word}"
+        for status, word in ((MISSING, "missing"), (AMBIGUOUS, "ambiguous"))
+        if status in statuses
+    ]
+    if CHECK_PROBLEM in statuses:
+        parts.append("header mismatch")
+    return ", ".join(parts)
+
+
+def _folder_summary(form_state: FormState, folder: FittedFolder) -> str:
+    """:func:`_issue_summary` of a listed folder, judged by the engine's check of it."""
+    rows = merge_discovery(EMPTY_FITTED_ROWS, folder.discovery)
+    return _issue_summary(_row_views(form_state, rows, folder.inspection))
 
 
 def fitted_folder_views(
     form_state: FormState, fitted: FittedStart | None = None
 ) -> list[FittedFolderView]:
     """
-    The fitted folder list's rows, in list order, each with its binary status.
+    The fitted folder list's rows, in list order, each with its status.
 
     With two or more folders each is judged by the engine's check of it. A
     single folder is judged by the rows, which are then the run's input (a file
-    picked by hand included): it has an issue exactly when a row holds the run
-    up. It is named as its subject is, or by its own path while there is none.
+    picked by hand included). Either way the summary is of the role table the
+    folder shows when selected. It is named as its subject is, or by its own
+    path while there is none.
     """
     if has_several_folders(form_state):
-        issues = [_folder_has_issue(form_state, folder) for folder in form_state.fitted_folders]
+        summaries = [_folder_summary(form_state, f) for f in form_state.fitted_folders]
         ids = [subject.subject_id for subject in fitted_subjects(form_state)]
     else:
-        fitted = fitted or FittedStart()
-        issues = [bool(_fitted_input_blockers(form_state, fitted))]
+        summaries = [_issue_summary(fitted_row_views(form_state, fitted))]
         ids = [
             subject_id_from_path(folder.path, form_state.id_depth)
             for folder in form_state.fitted_folders
         ]
         ids[:1] = [subject.subject_id for subject in fitted_subjects(form_state)] or ids[:1]
     return [
-        FittedFolderView(subject_id, folder.path, not issue, FOLDER_ISSUE if issue else FOLDER_OK)
-        for subject_id, folder, issue in zip(ids, form_state.fitted_folders, issues)
+        FittedFolderView(subject_id, folder.path, not summary, summary or FOLDER_OK)
+        for subject_id, folder, summary in zip(ids, form_state.fitted_folders, summaries)
     ]
+
+
+def folder_selected_after_add(form_state: FormState, fitted: FittedStart | None = None) -> int:
+    """
+    The list position to select once an Add is checked: the first folder with
+    an issue, so the user lands on it, else the first (PRD 0031 decision 9).
+    """
+    views = fitted_folder_views(form_state, fitted)
+    return next((at for at, view in enumerate(views) if not view.ok), 0)
 
 
 def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> BatchState:
@@ -985,7 +1032,7 @@ def _fitted_input_blockers(form_state: FormState, fitted: FittedStart) -> list[B
     on the page says which.
     """
     if has_several_folders(form_state):
-        issues = sum(_folder_has_issue(form_state, f) for f in form_state.fitted_folders)
+        issues = sum(bool(_folder_summary(form_state, f)) for f in form_state.fitted_folders)
         if not issues:
             return []
         phrase = "folder has" if issues == 1 else "folders have"
