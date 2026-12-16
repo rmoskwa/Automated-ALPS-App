@@ -2665,6 +2665,9 @@ class DTIALPSApplication(QMainWindow):
                 # The CLI takes one fitted-maps folder; a list of several has no
                 # command yet, so it reads as the placeholder.
                 fitted_dir=self._single_fitted_dir() if fitted else None,
+                fitted_patterns=self.fitted_patterns,
+                # Rows are picked by hand only while one folder is listed.
+                fitted_files={row.role: row.path for row in self.fitted_rows if row.picked},
             )
         )
 

@@ -517,7 +517,9 @@ def check_fitted_run(
     """
     inputs = subject.fitted_inputs
     entered = output_enters_fitted_inputs(config.output_dir, inputs, subject.subject_id)
-    if entered is not None and discovery is not None:
+    # Folder wording only when the directory entered is the folder's own: a
+    # front end may have laid files from elsewhere over the discovery.
+    if entered is not None and discovery is not None and _is_within(entered, discovery.folder):
         raise FittedMapsError(
             f"The output directory {config.output_dir} would put results into the "
             f"fitted-maps folder {discovery.folder}: it is that folder, inside it, its "

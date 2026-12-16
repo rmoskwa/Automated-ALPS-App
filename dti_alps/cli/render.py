@@ -14,7 +14,7 @@ stage to find out what went wrong. ``--quiet`` drops to stage- and
 subject-level lines.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING
 
 from ..processing.messages import (
@@ -135,28 +135,39 @@ def format_subject_table(subjects, output_dir: str, id_depth: int) -> list[str]:
 
 
 def format_fitted_table(
-    subject_id: str, discovery: "FittedDiscovery", output_dir: str
+    subject_id: str,
+    discovery: "FittedDiscovery",
+    output_dir: str,
+    explicit: Collection[str] = (),
 ) -> list[str]:
     """
-    The ``--dry-run`` table of an ROI-only run: the maps found, whether the run
-    registers or reuses a warp, the stages it would execute, and where the
-    results land.
+    The ``--dry-run`` table of an ROI-only run: every file the run reads and
+    where it came from, whether the run registers or reuses a warp, the stages
+    it would execute, and where the results land.
 
-    ``discovery`` is what the ``--fitted`` folder holds. Called only for one
-    that passed ``check_fitted_run``, so every file listed was found.
+    ``discovery`` is what the ``--fitted`` folder holds, with the
+    ``--fitted-file`` paths laid over it; ``explicit`` names the roles those
+    filled. Every other file is marked with the name pattern that found it.
+    Called only for a run that passed ``check_fitted_run``, so every required
+    role has a path; a brain mask that is not there is left out.
     """
     import os
 
+    from ..processing.fitted_maps import run_roles
+
     lines = ["1 subject resolved (ROI-only run):", "", f"  {subject_id}"]
     lines.append(f"    fitted maps:  {discovery.folder}")
-    for item in discovery.maps:
-        lines.append(f"      {item.role + ':':<8}{os.path.basename(item.path)}")
+    read = [discovery[role] for role in run_roles(discovery.alps_method, discovery.reuses_warp)]
+    width = max(len(item.role) for item in read) + 2
+    for item in read:
+        if item.path is None:
+            continue
+        source = "explicit" if item.role in explicit else f"pattern {item.pattern}"
+        lines.append(f"      {item.role + ':':<{width}}{item.path}  ({source})")
     if discovery.reuses_warp:
         lines.append("    registration: reusing existing warp")
     else:
-        lines.append("    registration: will run (no warp in the folder), reading in place")
-        for item in discovery.registration_inputs:
-            lines.append(f"      {os.path.basename(item.path)}")
+        lines.append("    registration: will run (no warp to reuse), reading in place")
     # Named as CONTEXT.md names them. The four early stages never appear: an
     # ROI-only run has none of them, whatever the protocol says.
     stages = ["ROI placement", "ALPS calculation"]
