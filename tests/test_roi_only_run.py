@@ -15,9 +15,10 @@ import nibabel as nib
 import numpy as np
 import pytest
 
+from dti_alps.cli.run import partition_for_resume
 from dti_alps.processing.batch import BatchRunner
 from dti_alps.processing.config_io import protocol_hash
-from dti_alps.processing.discovery import SubjectFiles
+from dti_alps.processing.discovery import SubjectFiles, SubjectIdCollisionError
 from dti_alps.processing.fitted_maps import FittedMapsError, discover_fitted_inputs
 from dti_alps.processing.messages import Log, Stage
 from dti_alps.processing.registration.fsl import FSLRegistration
@@ -88,16 +89,17 @@ def mrtrix_order_tensor(rng) -> np.ndarray:
     return np.concatenate([diagonal, off_diagonal], axis=-1)
 
 
-def make_fitted_folder(root, prefix="scan7", warp=True) -> Path:
+def make_fitted_folder(root, prefix="scan7", warp=True, subject=SUBJECT, seed=0) -> Path:
     """
     One subject's fitted maps under a prefix that is not the subject id.
 
     With ``warp`` the folder brings a registration; without, the preprocessed
-    DWI and gradients a registration is computed from.
+    DWI and gradients a registration is computed from. ``seed`` draws the
+    tensor and eigenvalue maps, so two subjects can hold different data.
     """
-    folder = root / "fitted" / SUBJECT
+    folder = root / "fitted" / subject
     folder.mkdir(parents=True)
-    rng = np.random.default_rng(0)
+    rng = np.random.default_rng(seed)
 
     save_image(folder / f"{prefix}_FA.nii.gz", np.full(GRID, 0.5))
     save_image(folder / f"{prefix}_tensor.nii.gz", mrtrix_order_tensor(rng))
@@ -145,28 +147,31 @@ def registration_ready(monkeypatch, tmp_path, fsl_present):
     )
 
 
-def fitted_config(folder, output, **config_overrides) -> BatchConfig:
-    """The run a front end starts from ``folder``: its files, found by the default patterns."""
+def run_fitted(inputs, output, runner=None, **config_overrides):
+    """
+    Run a batch of one subject carrying ``inputs``.
+
+    Returns (success, state, runner, messages).
+    """
     config = BatchConfig(start_from="fitted", output_dir=str(output), **config_overrides)
-    config.fitted_inputs = discover_fitted_inputs(str(folder), config.alps_method).paths
-    return config
-
-
-def run_fitted(config, runner=None):
-    """Run a batch of one from ``config``; returns (success, state, runner, messages)."""
-    source = Path(config.fitted_inputs.get("FA", "")).parent
-    state = BatchState(
-        config=config, subjects=[SubjectFiles(folder_path=str(source), subject_id=SUBJECT)]
-    )
+    source = Path(inputs.get("FA", "")).parent
+    subject = SubjectFiles(folder_path=str(source), subject_id=SUBJECT, fitted_inputs=inputs)
+    state = BatchState(config=config, subjects=[subject])
     fake = runner or RegisteringToolRunner()
     messages = []
     success = BatchRunner(state, progress_callback=messages.append, runner=fake).run_batch()
     return success, state, fake, messages
 
 
-def run_roi_only(folder, output, **config_overrides):
-    """Run a batch of one from ``folder``; returns (success, state, runner, messages)."""
-    return run_fitted(fitted_config(folder, output, **config_overrides))
+def run_roi_only(folder, output, runner=None, **config_overrides):
+    """
+    Run a batch of one from ``folder``: its files, found by the default patterns.
+
+    Returns (success, state, runner, messages).
+    """
+    alps_method = config_overrides.get("alps_method", BatchConfig().alps_method)
+    inputs = discover_fitted_inputs(str(folder), alps_method).paths
+    return run_fitted(inputs, output, runner, **config_overrides)
 
 
 def logs(messages) -> str:
@@ -409,7 +414,7 @@ class TestRoiOnlyRunWithoutAWarp:
         output = tmp_path / "out"
         fake = RegisteringToolRunner().on(lambda c: Path(c[0]).name == "fnirt", returncode=1)
 
-        success, state, _, _ = run_fitted(fitted_config(folder, output), fake)
+        success, state, _, _ = run_roi_only(folder, output, fake)
 
         assert success is False
         assert state.results[0].status == "failed"
@@ -424,7 +429,7 @@ class TestRoiOnlyRunWithoutAWarp:
         assert earlier_warp.is_file()
         fake = RegisteringToolRunner().on(lambda c: Path(c[0]).name == "fnirt", returncode=1)
 
-        success, _, _, _ = run_fitted(fitted_config(without, output), fake)
+        success, _, _, _ = run_roi_only(without, output, fake)
 
         assert success is False
         assert not earlier_warp.exists()
@@ -518,7 +523,7 @@ class BrainMaskingToolRunner(RegisteringToolRunner):
 
 def run_roi_only_masked(folder, output):
     """``run_roi_only``, with registration making a brain-only mask."""
-    return run_fitted(fitted_config(folder, output), BrainMaskingToolRunner())
+    return run_roi_only(folder, output, BrainMaskingToolRunner())
 
 
 @pytest.mark.usefixtures("fsl_present")
@@ -679,11 +684,8 @@ class TestFittedInputsAcrossDirectories:
         assert len(sources) == 3
         before = {source: snapshot(Path(source)) for source in sources}
         output = tmp_path / "out"
-        config = BatchConfig(
-            start_from="fitted", fitted_inputs=inputs, output_dir=str(output), alps_method="Both"
-        )
 
-        success, state, _, messages = run_fitted(config)
+        success, state, _, messages = run_fitted(inputs, output, alps_method="Both")
 
         assert success, logs(messages)
         assert state.results[0].alps_lab_bilateral is not None
@@ -693,14 +695,8 @@ class TestFittedInputsAcrossDirectories:
     @pytest.mark.parametrize("warp", [True, False])
     def test_the_run_log_names_every_source_path(self, tmp_path, warp):
         inputs = scatter(make_fitted_folder(tmp_path, warp=warp), tmp_path)
-        config = BatchConfig(
-            start_from="fitted",
-            fitted_inputs=inputs,
-            output_dir=str(tmp_path / "out"),
-            alps_method="Both",
-        )
 
-        _, _, _, messages = run_fitted(config)
+        _, _, _, messages = run_fitted(inputs, tmp_path / "out", alps_method="Both")
 
         text = logs(messages)
         for path in inputs.values():
@@ -711,10 +707,9 @@ class TestFittedInputsAcrossDirectories:
         inputs = scatter(make_fitted_folder(tmp_path), tmp_path)
         output = tmp_path / "tensors"
         before = snapshot(tmp_path)
-        config = BatchConfig(start_from="fitted", fitted_inputs=inputs, output_dir=str(output))
 
         with pytest.raises(FittedMapsError, match="output directory"):
-            run_fitted(config)
+            run_fitted(inputs, output)
 
         assert snapshot(tmp_path) == before
 
@@ -722,11 +717,8 @@ class TestFittedInputsAcrossDirectories:
         inputs = scatter(make_fitted_folder(tmp_path), tmp_path)
         inputs["L3"] = inputs["L2"]
         output = tmp_path / "out"
-        config = BatchConfig(
-            start_from="fitted", fitted_inputs=inputs, output_dir=str(output), alps_method="Both"
-        )
 
-        success, _, _, messages = run_fitted(config)
+        success, _, _, messages = run_fitted(inputs, output, alps_method="Both")
 
         assert success, logs(messages)
         for role in ("L2", "L3"):
@@ -752,8 +744,7 @@ class TestUncompressedFittedInputs:
             inputs[role] = uncompress(inputs[role])
         before = snapshot(folder)
         output = tmp_path / "out"
-        config = BatchConfig(start_from="fitted", fitted_inputs=inputs, output_dir=str(output))
-        success, state, _, messages = run_fitted(config)
+        success, state, _, messages = run_fitted(inputs, output)
         return success, state, messages, inputs, before, output / SUBJECT
 
     def test_the_run_succeeds_and_the_imported_copies_are_gzip_nifti(self, tmp_path):
@@ -779,3 +770,169 @@ class TestUncompressedFittedInputs:
 
         imported = subject_dir / f"{SUBJECT}_V1.nii.gz"
         assert imported.read_bytes() == Path(inputs["V1"]).read_bytes()
+
+
+def fitted_subject(folder, subject_id, alps_method="Both") -> SubjectFiles:
+    """One subject of an ROI-only run: ``folder``'s files, found by the default patterns."""
+    inputs = discover_fitted_inputs(str(folder), alps_method).paths
+    return SubjectFiles(folder_path=str(folder), subject_id=subject_id, fitted_inputs=inputs)
+
+
+def make_cohort(root, ids=("sub-01", "sub-02", "sub-03")) -> list[SubjectFiles]:
+    """Several fitted subjects, each in its own folder with its own file prefix and data."""
+    return [
+        fitted_subject(
+            make_fitted_folder(root, prefix=f"scan{n}", subject=subject_id, seed=n), subject_id
+        )
+        for n, subject_id in enumerate(ids)
+    ]
+
+
+def run_cohort(subjects, output, **config_overrides):
+    """Run ``subjects`` as one ROI-only batch; returns (success, state, messages)."""
+    config = BatchConfig(start_from="fitted", output_dir=str(output), **config_overrides)
+    state = BatchState(config=config, subjects=list(subjects))
+    messages = []
+    runner = BatchRunner(state, progress_callback=messages.append, runner=RegisteringToolRunner())
+    return runner.run_batch(), state, messages
+
+
+@pytest.mark.usefixtures("fsl_present")
+class TestSeveralRoiOnlySubjects:
+    """Each subject carries its own fitted inputs (PRD 0031 decisions 4 and 5)."""
+
+    def test_each_subject_gets_its_own_folder_marker_and_csv_row(self, tmp_path):
+        subjects = make_cohort(tmp_path)
+        output = tmp_path / "out"
+
+        success, state, messages = run_cohort(subjects, output)
+
+        assert success, logs(messages)
+        ids = [s.subject_id for s in subjects]
+        assert sorted(p.name for p in output.iterdir() if p.is_dir()) == ids
+        for subject_id in ids:
+            marker = read_completion_marker(output / subject_id)
+            assert (marker.subject_id, marker.status) == (subject_id, "completed")
+            assert marker.protocol_hash == protocol_hash(state.config)
+        csvs = sorted(output.glob("alps_results*.csv"))
+        assert len(csvs) == 2  # one per ROI method: Standard and Adaptive
+        for csv_path in csvs:
+            rows = read_alps_csv(csv_path).rows
+            assert list(rows) == ids
+            assert {row.status for row in rows.values()} == {"completed"}
+
+    def test_each_subject_is_built_from_its_own_files(self, tmp_path):
+        subjects = make_cohort(tmp_path)
+        output = tmp_path / "out"
+
+        run_cohort(subjects, output)
+
+        imported = {}
+        for subject in subjects:
+            subject_id = subject.subject_id
+            for role in ("FA", "tensor", "L2"):
+                copy = output / subject_id / f"{subject_id}_{role}.nii.gz"
+                assert copy.read_bytes() == Path(subject.fitted_inputs[role]).read_bytes()
+            imported[subject_id] = (
+                output / subject_id / f"{subject_id}_tensor.nii.gz"
+            ).read_bytes()
+        assert len(set(imported.values())) == len(subjects)
+        combined = [
+            r.lab_combined for r in read_alps_csv(output / "alps_results.csv").rows.values()
+        ]
+        assert len(set(combined)) == len(subjects)
+
+
+class TestSeveralSubjectsRefusedBeforeAnythingIsWritten:
+    """The refusal is checked against every subject, not only the first."""
+
+    @pytest.mark.parametrize("where", ["folder", "parent", "inside"])
+    def test_output_that_enters_a_later_subjects_folder(self, tmp_path, where):
+        first = make_cohort(tmp_path / "study", ids=("sub-01",))
+        later_folder = make_fitted_folder(tmp_path / "elsewhere", subject="sub-02", seed=1)
+        subjects = [*first, fitted_subject(later_folder, "sub-02")]
+        output = {
+            "folder": later_folder,
+            "parent": later_folder.parent,
+            "inside": later_folder / "results",
+        }[where]
+        before = snapshot(tmp_path)
+
+        with pytest.raises(FittedMapsError, match="output directory"):
+            run_cohort(subjects, output)
+
+        assert snapshot(tmp_path) == before
+
+    def test_a_header_problem_in_a_later_subject(self, tmp_path):
+        subjects = make_cohort(tmp_path)
+        save_image(subjects[-1].fitted_inputs["tensor"], np.ones((*GRID, 3)))
+        output = tmp_path / "out"
+
+        with pytest.raises(FittedMapsError, match=r"scan2_tensor\.nii\.gz.*6 volumes"):
+            run_cohort(subjects, output)
+
+        assert not output.exists()
+
+    def test_a_later_subject_with_a_missing_file(self, tmp_path):
+        subjects = make_cohort(tmp_path)
+        del subjects[1].fitted_inputs["tensor"]
+        output = tmp_path / "out"
+
+        with pytest.raises(FittedMapsError, match="missing: tensor"):
+            run_cohort(subjects, output)
+
+        assert not output.exists()
+
+    def test_two_subjects_with_one_subject_id(self, tmp_path):
+        first = make_cohort(tmp_path / "site-a", ids=("sub-01",))
+        second = make_cohort(tmp_path / "site-b", ids=("sub-01",))
+        output = tmp_path / "out"
+
+        with pytest.raises(SubjectIdCollisionError, match="sub-01"):
+            run_cohort([*first, *second], output)
+
+        assert not output.exists()
+
+
+@pytest.mark.usefixtures("fsl_present")
+class TestResumingSeveralRoiOnlySubjects:
+    """What ``--resume`` asks of a batch that stopped part-way."""
+
+    def test_subjects_completed_under_this_protocol_are_skipped(self, tmp_path):
+        subjects = make_cohort(tmp_path)
+        output = tmp_path / "out"
+        _, interrupted, _ = run_cohort(subjects[:2], output)
+
+        done, todo = partition_for_resume(subjects, interrupted.config)
+
+        assert [s.subject_id for s in done] == ["sub-01", "sub-02"]
+        assert [s.subject_id for s in todo] == ["sub-03"]
+
+    def test_the_rest_of_the_batch_then_completes(self, tmp_path):
+        subjects = make_cohort(tmp_path)
+        output = tmp_path / "out"
+        _, interrupted, _ = run_cohort(subjects[:2], output)
+        _, todo = partition_for_resume(subjects, interrupted.config)
+
+        success, _, messages = run_cohort(todo, output)
+
+        assert success, logs(messages)
+        assert partition_for_resume(subjects, interrupted.config) == (subjects, [])
+
+    def test_a_changed_protocol_reprocesses_every_subject(self, tmp_path):
+        subjects = make_cohort(tmp_path)
+        output = tmp_path / "out"
+        run_cohort(subjects[:2], output)
+        changed = BatchConfig(start_from="fitted", output_dir=str(output), fa_threshold=0.3)
+
+        assert partition_for_resume(subjects, changed) == ([], subjects)
+
+    def test_where_a_subjects_inputs_are_does_not_change_the_protocol(self, tmp_path):
+        """The fitted inputs are run placement: moving them does not undo a completed subject."""
+        subjects = make_cohort(tmp_path)
+        output = tmp_path / "out"
+        _, state, _ = run_cohort(subjects, output)
+        (tmp_path / "fitted").rename(tmp_path / "moved")
+        moved = [fitted_subject(tmp_path / "moved" / s.subject_id, s.subject_id) for s in subjects]
+
+        assert partition_for_resume(moved, state.config) == (moved, [])

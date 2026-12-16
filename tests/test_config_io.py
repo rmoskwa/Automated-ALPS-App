@@ -122,35 +122,20 @@ class TestPlacementIsNotSerialized:
             assert name not in document
         assert "/home/someone" not in path.read_text()
 
-    def test_the_fitted_inputs_are_absent_from_the_file(self, tmp_path):
+    def test_the_configuration_has_nowhere_to_carry_fitted_inputs(self, tmp_path):
+        """Each subject carries its own, so no protocol file or hash can hold one."""
         path = tmp_path / "protocol.json"
-        config = BatchConfig(
-            start_from="fitted",
-            fitted_inputs={
-                "FA": "/home/someone/fitted/sub-01/dti_FA.nii.gz",
-                "tensor": "/home/someone/elsewhere/dt.nii.gz",
-            },
-        )
-        write_protocol(path, config)
+        write_protocol(path, BatchConfig(start_from="fitted"))
 
         assert json.loads(path.read_text())["start_from"] == "fitted"
         assert "fitted_inputs" not in path.read_text()
-        assert "/home/someone" not in path.read_text()
+        assert "fitted_inputs" not in {f.name for f in fields(BatchConfig)}
 
-    def test_the_fitted_inputs_do_not_survive_a_round_trip(self, tmp_path):
-        path = tmp_path / "protocol.json"
-        config = BatchConfig(start_from="fitted", fitted_inputs={"FA": "/data/x_FA.nii.gz"})
-        write_protocol(path, config)
-
-        loaded = read_protocol(path)
-
-        assert (loaded.start_from, loaded.fitted_inputs) == ("fitted", {})
-
-    def test_a_file_carrying_fitted_inputs_is_refused(self, tmp_path):
+    def test_a_file_carrying_fitted_inputs_is_refused_as_run_placement(self, tmp_path):
         path = tmp_path / "protocol.json"
         path.write_text(json.dumps({"fitted_inputs": {"FA": "/data/x_FA.nii.gz"}}))
 
-        with pytest.raises(ProtocolError, match="fitted_inputs"):
+        with pytest.raises(ProtocolError, match=r"run-placement key\(s\) fitted_inputs.*--fitted"):
             read_protocol(path)
 
     def test_reading_leaves_placement_at_the_base_values(self, tmp_path):
@@ -387,15 +372,6 @@ class TestProtocolHash:
         assert protocol_hash(BatchConfig(start_from="raw")) != protocol_hash(
             BatchConfig(start_from="fitted")
         )
-
-    def test_the_fitted_inputs_do_not_affect_the_hash(self):
-        here = BatchConfig(start_from="fitted", fitted_inputs={"FA": "/data/here/a_FA.nii.gz"})
-        there = BatchConfig(start_from="fitted", fitted_inputs={"FA": "/mnt/there/dti_FA.nii"})
-        nowhere = BatchConfig(start_from="fitted")
-
-        assert protocol_hash(here) == protocol_hash(nowhere)
-
-        assert protocol_hash(here) == protocol_hash(there)
 
     def test_hash_survives_the_file_round_trip(self, tmp_path):
         path = tmp_path / "protocol.json"

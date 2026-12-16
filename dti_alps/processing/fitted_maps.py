@@ -44,6 +44,7 @@ from . import results_layout
 from .state import BrainMaskSource
 
 if TYPE_CHECKING:
+    from .discovery import SubjectFiles
     from .state import BatchConfig, PipelineState
 
 FOUND = "found"
@@ -459,12 +460,13 @@ def output_enters_fitted_inputs(
 
 
 def check_fitted_run(
-    config: "BatchConfig", subject_id: str, discovery: FittedDiscovery | None = None
+    config: "BatchConfig", subject: "SubjectFiles", discovery: FittedDiscovery | None = None
 ) -> FittedInputsInspection:
     """
-    Refuse an ROI-only run that cannot start, before anything is written.
+    Refuse an ROI-only run that cannot start for ``subject``, before anything is written.
 
-    Works from ``config.fitted_inputs`` and never globs. A front end that
+    Works from ``subject.fitted_inputs`` and never globs; a run of several
+    subjects asks once for each. A front end that
     filled them from a fitted-maps folder passes its ``discovery`` too: more
     than one warp in the folder is then refused as well (ambiguity left the
     role without a path, which for the warp would otherwise read as "no warp,
@@ -481,7 +483,8 @@ def check_fitted_run(
         or there is neither a registration warp nor the preprocessed DWI and
         gradients to compute one from.
     """
-    entered = output_enters_fitted_inputs(config.output_dir, config.fitted_inputs, subject_id)
+    inputs = subject.fitted_inputs
+    entered = output_enters_fitted_inputs(config.output_dir, inputs, subject.subject_id)
     if entered is not None and discovery is not None:
         raise FittedMapsError(
             f"The output directory {config.output_dir} would put results into the "
@@ -497,7 +500,7 @@ def check_fitted_run(
             "choose an output directory elsewhere."
         )
 
-    inspection = inspect_fitted_inputs(config.fitted_inputs, config.alps_method)
+    inspection = inspect_fitted_inputs(inputs, config.alps_method)
     _require_usable(inspection, discovery)
     return inspection
 

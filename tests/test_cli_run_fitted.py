@@ -159,15 +159,16 @@ class TestFlagsWithNoEffect:
 
 
 class TestConfig:
-    def test_fitted_sets_the_start_point_and_the_fitted_inputs(self, tmp_path):
+    def test_fitted_sets_the_start_point_and_the_subject_carries_the_fitted_inputs(self, tmp_path):
         folder = make_fitted_folder(tmp_path)
         args = _parse("--fitted", str(folder), "--output", "/o", "--method", "ALPS-LAB")
 
         config = run_verb.build_config(args)
-        run_verb.resolve_fitted_inputs(args, config)
+        discovery = run_verb.resolve_fitted_inputs(args, config)
+        (subject,) = run_verb.resolve_subjects(args, discovery.paths)
 
         assert config.start_from == "fitted"
-        assert config.fitted_inputs == {
+        assert subject.fitted_inputs == {
             "FA": str(folder / "scan7_FA.nii.gz"),
             "tensor": str(folder / "scan7_tensor.nii.gz"),
             "V1": str(folder / "scan7_V1.nii.gz"),
@@ -178,7 +179,7 @@ class TestConfig:
     def test_without_fitted_the_run_starts_from_raw(self):
         config = run_verb.build_config(_parse("--subjects", "/d", "--output", "/o"))
 
-        assert (config.start_from, config.fitted_inputs) == ("raw", {})
+        assert config.start_from == "raw"
 
     def test_an_roi_only_protocol_needs_the_fitted_flag(self, tmp_path, capsys):
         protocol = tmp_path / "protocol.json"
