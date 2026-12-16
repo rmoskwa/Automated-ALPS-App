@@ -159,16 +159,26 @@ class TestFlagsWithNoEffect:
 
 
 class TestConfig:
-    def test_fitted_sets_the_start_point_and_the_folder(self, tmp_path):
-        config = run_verb.build_config(_parse("--fitted", str(tmp_path), "--output", "/o"))
+    def test_fitted_sets_the_start_point_and_the_fitted_inputs(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        args = _parse("--fitted", str(folder), "--output", "/o", "--method", "ALPS-LAB")
+
+        config = run_verb.build_config(args)
+        run_verb.resolve_fitted_inputs(args, config)
 
         assert config.start_from == "fitted"
-        assert config.fitted_dir == str(tmp_path)
+        assert config.fitted_inputs == {
+            "FA": str(folder / "scan7_FA.nii.gz"),
+            "tensor": str(folder / "scan7_tensor.nii.gz"),
+            "V1": str(folder / "scan7_V1.nii.gz"),
+            "warp": str(folder / "registration" / "scan7_jhu2subject_warp_coef.nii.gz"),
+            "brain_mask": str(folder / "registration" / "scan7_brain_mask.nii.gz"),
+        }
 
     def test_without_fitted_the_run_starts_from_raw(self):
         config = run_verb.build_config(_parse("--subjects", "/d", "--output", "/o"))
 
-        assert (config.start_from, config.fitted_dir) == ("raw", None)
+        assert (config.start_from, config.fitted_inputs) == ("raw", {})
 
     def test_an_roi_only_protocol_needs_the_fitted_flag(self, tmp_path, capsys):
         protocol = tmp_path / "protocol.json"
@@ -211,7 +221,7 @@ class TestConfig:
             _parse("--fitted", str(tmp_path), "--output", "/o", "--config", str(protocol))
         )
 
-        assert (config.start_from, config.fitted_dir) == ("fitted", str(tmp_path))
+        assert config.start_from == "fitted"
         assert (config.alps_method, config.fa_threshold) == ("ALPS-LAB", 0.35)
 
     def test_an_roi_only_protocol_runs_with_the_fitted_flag(self, tmp_path, toolchain):
@@ -240,6 +250,13 @@ class TestConfig:
 
         assert [s.subject_id for s in shallow] == ["sub-01"]
         assert [s.subject_id for s in deep] == ["fitted_sub-01"]
+
+    def test_the_subject_is_named_by_the_fa_maps_directory(self, tmp_path):
+        args = _parse("--fitted", str(tmp_path / "anywhere"), "--output", "/o")
+
+        (subject,) = run_verb.resolve_subjects(args, {"FA": "/data/maps/sub-07/dti_FA.nii.gz"})
+
+        assert (subject.subject_id, subject.folder_path) == ("sub-07", "/data/maps/sub-07")
 
 
 class TestRefusal:
@@ -313,7 +330,7 @@ class TestRun:
         assert marker["status"] == "completed"
         assert "fitted" not in json.dumps(marker)
 
-    def test_the_run_log_records_the_fitted_maps_folder(self, tmp_path, toolchain):
+    def test_the_run_log_records_every_source_path(self, tmp_path, toolchain):
         folder = make_fitted_folder(tmp_path)
         output = tmp_path / "out"
 
@@ -321,7 +338,9 @@ class TestRun:
 
         (log,) = output.glob("dti_alps_*.log")
         text = log.read_text()
-        assert f"Importing fitted maps from {folder}" in text
+        for name in ("scan7_FA.nii.gz", "scan7_tensor.nii.gz", "scan7_V1.nii.gz"):
+            assert str(folder / name) in text
+        assert str(folder / "registration" / "scan7_jhu2subject_warp_coef.nii.gz") in text
         assert "Reusing the imported registration warp" in text
 
     def test_resume_skips_a_completed_roi_only_run(self, tmp_path, toolchain, capsys):

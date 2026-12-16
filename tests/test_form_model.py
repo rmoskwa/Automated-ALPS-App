@@ -47,8 +47,9 @@ from dti_alps.processing.discovery import SubjectFiles
 from dti_alps.processing.fitted_maps import (
     FittedMapsError,
     check_fitted_run,
-    inspect_fitted_maps,
-    output_enters_fitted_folder,
+    discover_fitted_inputs,
+    inspect_fitted_inputs,
+    output_enters_fitted_inputs,
 )
 from dti_alps.processing.state import BatchConfig, BatchState, OutputConfig, PipelineState
 from dti_alps.processing.validators import is_readout_valid, validate_runnable
@@ -685,20 +686,30 @@ def _fitted_form(folder="/data/fitted/sub-01", **overrides) -> FormState:
 class TestFittedStartPointBuild:
     """build_batch_state() for an ROI-only run (PRD 0028)."""
 
-    def test_start_point_is_protocol_and_the_folder_is_run_placement(self):
-        config = build_batch_state(_fitted_form(), []).config
+    def test_start_point_is_protocol_and_the_fitted_inputs_are_run_placement(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=("FA", "tensor", "V1"))
+        form = _fitted_form(folder, alps_method="ALPS-LAB")
+
+        config = build_batch_state(form, [], _fitted_start(form)).config
 
         assert config.start_from == "fitted"
-        assert config.fitted_dir == "/data/fitted/sub-01"
+        assert config.fitted_inputs == {
+            "FA": str(folder / "scan7_FA.nii.gz"),
+            "tensor": str(folder / "scan7_tensor.nii.gz"),
+            "V1": str(folder / "scan7_V1.nii.gz"),
+            "warp": str(folder / "registration" / "scan7_jhu2subject_warp_coef.nii.gz"),
+        }
 
-    def test_raw_start_point_carries_no_fitted_folder(self):
+    def test_raw_start_point_carries_no_fitted_inputs(self, tmp_path):
         """A folder left in the hidden field does not leak into a raw run."""
-        form = FormState(fitted_dir_raw="/data/fitted/sub-01", output_dir="/out")
+        folder = make_folder(tmp_path)
+        fitted = _fitted_start(_fitted_form(folder))
+        form = FormState(fitted_dir_raw=str(folder), output_dir="/out")
 
-        config = build_batch_state(form, []).config
+        config = build_batch_state(form, [], fitted).config
 
         assert config.start_from == "raw"
-        assert config.fitted_dir is None
+        assert config.fitted_inputs == {}
 
     def test_staging_is_off_in_a_fitted_run(self):
         """The staging controls are hidden; a value left in them is not applied."""
@@ -738,11 +749,14 @@ def _fitted_start(form: FormState) -> FittedStart | None:
     subjects = fitted_subjects(form)
     if not subjects:
         return None
+    discovery = discover_fitted_inputs(form.fitted_dir_raw, form.alps_method)
     return FittedStart(
-        inspection=inspect_fitted_maps(form.fitted_dir_raw, form.alps_method),
-        output_refused=output_enters_fitted_folder(
-            form.output_dir, form.fitted_dir_raw, subjects[0].subject_id
-        ),
+        discovery=discovery,
+        inspection=inspect_fitted_inputs(discovery.paths, form.alps_method),
+        output_refused=output_enters_fitted_inputs(
+            form.output_dir, discovery.paths, subjects[0].subject_id
+        )
+        is not None,
     )
 
 
@@ -925,7 +939,9 @@ class TestFittedStartPointReadiness:
             )
             if ok:
                 try:
-                    check_fitted_run(build_batch_state(form, subjects).config, "sub-01")
+                    fitted = _fitted_start(form)
+                    config = build_batch_state(form, subjects, fitted).config
+                    check_fitted_run(config, "sub-01", fitted.discovery)
                 except FittedMapsError:
                     ok = False
             assert (_fitted_blockers(form) == []) is _fitted_readiness(form).can_run is ok

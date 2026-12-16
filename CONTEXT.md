@@ -154,7 +154,19 @@ The artifact the engine writes and the viewer/reports read. Owned by
   - **Inverse warp** — the JHU-to-subject warp in `registration/`, filed as
     `{subject}_jhu2subject_warp_coef.nii.gz` via `inverse_warp_name` /
     `inverse_warp_glob`. Written by registration and by the fitted-maps import;
-    found by reanalysis and by fitted-maps inspection.
+    found by reanalysis, and the default name pattern of the `warp` role.
+  - **Fitted-maps import** — `processing/fitted_maps.py`, working from the **fitted
+    inputs** as a role → path mapping (`BatchConfig.fitted_inputs`, run placement:
+    never in a protocol file, never hashed). `ROLES` is the fixed, ordered role list
+    and `DEFAULT_PATTERNS` each role's default name pattern.
+    `discover_fitted_inputs(folder, alps_method, patterns)` is the only function
+    that globs: it reads names and reports each role found, missing or ambiguous,
+    and its `paths` are the mapping a front end passes on.
+    `inspect_fitted_inputs(inputs, alps_method)`, `check_fitted_run` (the refusal
+    before anything is written) and `import_fitted_maps` work from the mapping
+    alone. A `warp` path means the warp is reused. The output directory may not
+    be, be inside, or be the parent of any directory holding a fitted input, and
+    the import logs every source path.
 
 ## The worker message stream
 
@@ -267,7 +279,7 @@ The typed protocol a background worker sends to a front end. Produced in `proces
   - **FormState** — a flat frozen snapshot of *raw* widget values (including per-option
     **OptionState**(`enabled`, `value`, `type`)). Holds raw values, never resolved
     config; all interpretation lives in the builders.
-  - **build_batch_state(form_state, subjects) -> BatchState** — the pure builder,
+  - **build_batch_state(form_state, subjects, fitted) -> BatchState** — the pure builder,
     mapping the ROI shapes list to geometry dicts in order (no fallback). Its `OutputConfig` assembly is also public as
     `collect_output_config(output_flags)`.
   - **compute_readiness(form_state, subjects, missing_tools, fitted) -> Readiness** — the pure
@@ -287,7 +299,9 @@ The typed protocol a background worker sends to a front end. Produced in `proces
     fitted start point the subject list is `fitted_subjects(form_state)` (the one
     folder, named by the ID-depth rule), and the subject conditions are answered by a
     **FittedStart** the adapter passes in, like `missing_tools`: the engine's
-    fitted-maps inspection and its output-refusal answer. Each missing or ambiguous
+    discovery of the folder (default name patterns), its inspection of the fitted
+    inputs discovery found, and its output-refusal answer. Those fitted inputs are
+    what `build_batch_state` puts in the batch config. Each missing or ambiguous
     file and each failed header check is its own Blocker targeting Data Input;
     conditions of stages that will not run (readout, reverse PE, synB0 folder) never
     block. `fitted_checklist`, `hidden_pages` and `preflight_query` are the other
@@ -302,7 +316,8 @@ The typed protocol a background worker sends to a front end. Produced in `proces
   prints a report and exits 3, the GUI raises a `NAV_NONE` Blocker that disables Run.
   The route matters (synB0 drops `dwifslpreproc` and demands `eddy`). So does the start
   point: an ROI-only run needs only the FSL registration and warp tools, plus
-  `dwi2mask` when the fitted-maps folder has no warp to reuse. The adapter does
+  `dwi2mask` when the fitted inputs have no warp to reuse (`reuses_warp` is "the
+  `warp` role has a path"). The adapter does
   the PATH probe and passes `missing_tools` in, keeping the form model pure.
 
 ## The readiness strip (GUI adapter)

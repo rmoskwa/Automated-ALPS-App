@@ -770,8 +770,8 @@ class PipelineRunner:
 
         Denoising, Gibbs ringing removal, preprocessing and DTI fitting never
         run. Registration runs only when the import brought no warp with it,
-        building its brain mask from the preprocessed DWI where it lies in the
-        fitted-maps folder. The tensor must then be in MRtrix component order;
+        building its brain mask from the preprocessed DWI where it lies among
+        the fitted inputs. The tensor must then be in MRtrix component order;
         one that is not fails the subject before ROI placement. The check looks
         inside the brain mask -- imported with the warp, or made by
         registration -- so it waits for registration when there is one. The
@@ -797,7 +797,7 @@ class PipelineRunner:
         if inspection.reuses_warp:
             self._log("Reusing the imported registration warp; registration skipped")
         else:
-            self._log("The fitted-maps folder has no registration warp; registering")
+            self._log("The fitted inputs have no registration warp; registering")
             if not self.run_registration():
                 return False
             if self.cancelled:
@@ -806,9 +806,7 @@ class PipelineRunner:
         mask_path = self.state.brain_mask_path
         if not (mask_path and os.path.isfile(mask_path)):
             mask_path = None
-            self._log(
-                "The fitted-maps folder has no brain mask; tensor order checked inside FA alone"
-            )
+            self._log("The fitted inputs have no brain mask; tensor order checked inside FA alone")
         try:
             check_tensor_order(self.state.tensor_path, self.state.fa_path, mask_path)
         except (FittedMapsError, OSError) as e:

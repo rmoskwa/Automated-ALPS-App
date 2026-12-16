@@ -43,7 +43,14 @@ from ..processing.discovery import (
     subject_id_from_path,
     subjects_missing_reverse_pe,
 )
-from ..processing.fitted_maps import AMBIGUOUS, FOUND, MISSING, FittedFile, FittedMapsInspection
+from ..processing.fitted_maps import (
+    AMBIGUOUS,
+    FOUND,
+    MISSING,
+    FittedDiscovery,
+    FittedFile,
+    FittedInputsInspection,
+)
 from ..processing.results_layout import DEFAULT_SPHERE_RADIUS
 from ..processing.state import BatchConfig, BatchState, OutputConfig
 from ..processing.validators import is_readout_valid, resolve_readout_time
@@ -159,18 +166,35 @@ class Blocker:
 @dataclass(frozen=True)
 class FittedStart:
     """
-    The engine's answers about the fitted-maps folder of an ROI-only run.
+    The engine's answers about the fitted inputs of an ROI-only run.
 
-    Like ``missing_tools`` these are passed *in*: both read the filesystem, so
-    the adapter asks the engine and this module stays pure. ``inspection`` is
-    :func:`~dti_alps.processing.fitted_maps.inspect_fitted_maps` for the form's
-    folder and ALPS method; ``output_refused`` is
-    :func:`~dti_alps.processing.fitted_maps.output_enters_fitted_folder` for its
-    output folder.
+    Like ``missing_tools`` these are passed *in*: all read the filesystem, so
+    the adapter asks the engine and this module stays pure. ``discovery`` is
+    :func:`~dti_alps.processing.fitted_maps.discover_fitted_inputs` for the
+    form's fitted-maps folder and ALPS method; its ``paths`` are the run's
+    fitted inputs. ``inspection`` is
+    :func:`~dti_alps.processing.fitted_maps.inspect_fitted_inputs` for those,
+    and ``output_refused`` says whether
+    :func:`~dti_alps.processing.fitted_maps.output_enters_fitted_inputs` named
+    a directory for the form's output folder.
     """
 
-    inspection: FittedMapsInspection
+    discovery: FittedDiscovery
+    inspection: FittedInputsInspection
     output_refused: bool = False
+
+    @property
+    def inputs(self) -> dict[str, str]:
+        """The fitted inputs the run would take: role -> path."""
+        return self.discovery.paths
+
+    @property
+    def ok(self) -> bool:
+        """
+        True when the fitted inputs can start a run: nothing required is
+        missing or ambiguous in the folder, and the files found pass inspection.
+        """
+        return self.discovery.complete and self.inspection.ok
 
 
 @dataclass(frozen=True)
@@ -339,16 +363,16 @@ class ChecklistRow:
 
 
 def _match_names(item: FittedFile) -> str:
-    """The file names an ambiguous suffix matched, for display."""
+    """The file names an ambiguous name pattern matched, for display."""
     return ", ".join(os.path.basename(m) for m in item.matches)
 
 
 def _checklist_file(item: FittedFile) -> ChecklistRow:
     if item.status == FOUND and item.path is not None:
-        return ChecklistRow(f"{item.suffix}: {os.path.basename(item.path)}", FOUND)
+        return ChecklistRow(f"{item.role}: {os.path.basename(item.path)}", FOUND)
     if item.status == AMBIGUOUS:
-        return ChecklistRow(f"{item.suffix}: more than one match ({_match_names(item)})", AMBIGUOUS)
-    return ChecklistRow(f"{item.suffix}: missing ({item.pattern})", MISSING)
+        return ChecklistRow(f"{item.role}: more than one match ({_match_names(item)})", AMBIGUOUS)
+    return ChecklistRow(f"{item.role}: missing ({item.pattern})", MISSING)
 
 
 def fitted_checklist(fitted: FittedStart | None) -> list[ChecklistRow]:
@@ -362,9 +386,9 @@ def fitted_checklist(fitted: FittedStart | None) -> list[ChecklistRow]:
     """
     if fitted is None:
         return []
-    inspection = fitted.inspection
-    rows = [_checklist_file(item) for item in inspection.files]
-    warp = inspection.warp
+    discovery = fitted.discovery
+    rows = [_checklist_file(item) for item in discovery.maps]
+    warp = discovery.warp
     if warp.status == FOUND and warp.path is not None:
         rows.append(
             ChecklistRow(
@@ -388,12 +412,17 @@ def fitted_checklist(fitted: FittedStart | None) -> list[ChecklistRow]:
                 CHECK_NOTE,
             )
         )
-        rows += [_checklist_file(item) for item in inspection.registration_inputs]
-    rows += [ChecklistRow(problem.message, CHECK_PROBLEM) for problem in inspection.header_problems]
+        rows += [_checklist_file(item) for item in discovery.registration_inputs]
+    rows += [
+        ChecklistRow(problem.message, CHECK_PROBLEM)
+        for problem in fitted.inspection.header_problems
+    ]
     return rows
 
 
-def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> BatchState:
+def build_batch_state(
+    form_state: FormState, subjects: list[SubjectFiles], fitted: FittedStart | None = None
+) -> BatchState:
     """
     Assemble a ``BatchState`` from a form snapshot and the subject list.
 
@@ -405,10 +434,11 @@ def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> Ba
 
     On the fitted start point the protocol fields are written exactly as on the
     raw one (early-stage values are inert but still hashed); only run placement
-    differs: the fitted-maps folder is carried, and staging is off because an
+    differs: the fitted inputs (``fitted``'s, see :class:`FittedStart`; none
+    without it, as when only the protocol is wanted) are carried, and staging is off because an
     ROI-only run has no raw inputs to stage.
     """
-    fitted = is_fitted(form_state)
+    from_fitted = is_fitted(form_state)
     readout_time = resolve_readout_time(
         form_state.readout_auto,
         form_state.readout_raw,
@@ -446,10 +476,10 @@ def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> Ba
         ),
         output_dir=form_state.output_dir,
         output_config=collect_output_config(form_state.output_flags),
-        staging_enabled=form_state.staging_enabled and not fitted,
+        staging_enabled=form_state.staging_enabled and not from_fitted,
         staging_dir=form_state.staging_dir_raw or None,
         start_from=form_state.start_from,
-        fitted_dir=(form_state.fitted_dir_raw or None) if fitted else None,
+        fitted_inputs=dict(fitted.inputs) if from_fitted and fitted is not None else {},
     )
 
     return BatchState(config=batch_config, subjects=list(subjects))
@@ -517,7 +547,7 @@ def compute_readiness(
 
     if is_fitted(form_state):
         has_subjects = fitted is not None
-        all_subjects_valid = fitted is not None and fitted.inspection.ok
+        all_subjects_valid = fitted is not None and fitted.ok
         readout_valid = synb0_dir_valid = reverse_pe_available = True
         output_dir_allowed = not (fitted is not None and fitted.output_refused)
         subject_count = 1
@@ -559,8 +589,9 @@ def compute_readiness(
     )
 
 
-def _fitted_file_blockers(inspection: FittedMapsInspection) -> list[Blocker]:
+def _fitted_file_blockers(fitted: FittedStart) -> list[Blocker]:
     """One Data Input row per file or header that rules the fitted-maps folder out."""
+    discovery = fitted.discovery
 
     def row(item: FittedFile, note: str = "") -> list[Blocker]:
         if item.status == MISSING:
@@ -572,15 +603,15 @@ def _fitted_file_blockers(inspection: FittedMapsInspection) -> list[Blocker]:
         return [Blocker(text, NAV_DATA_INPUT)]
 
     blockers: list[Blocker] = []
-    for item in inspection.files:
+    for item in discovery.maps:
         blockers += row(item)
     # A missing warp is not a blocker: the run registers instead, from the
     # files in registration_inputs. More than one warp is.
-    if inspection.warp.status == AMBIGUOUS:
-        blockers += row(inspection.warp)
-    for item in inspection.registration_inputs:
+    if discovery.warp.status == AMBIGUOUS:
+        blockers += row(discovery.warp)
+    for item in discovery.registration_inputs:
         blockers += row(item, " (needed to register: the folder has no warp to reuse)")
-    blockers += [Blocker(p.message, NAV_DATA_INPUT) for p in inspection.header_problems]
+    blockers += [Blocker(p.message, NAV_DATA_INPUT) for p in fitted.inspection.header_problems]
     return blockers
 
 
@@ -622,7 +653,7 @@ def compute_blockers(
         if fitted is None:
             blockers.append(Blocker("Fitted-maps folder not chosen", NAV_DATA_INPUT))
         else:
-            blockers += _fitted_file_blockers(fitted.inspection)
+            blockers += _fitted_file_blockers(fitted)
         if not form_state.output_dir:
             blockers.append(Blocker("Output folder not set", NAV_DATA_INPUT))
         elif fitted is not None and fitted.output_refused:

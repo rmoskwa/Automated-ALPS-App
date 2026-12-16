@@ -69,8 +69,9 @@ from ..processing.fitted_maps import (
     MISSING,
     FittedMapsError,
     check_fitted_run,
-    inspect_fitted_maps,
-    output_enters_fitted_folder,
+    discover_fitted_inputs,
+    inspect_fitted_inputs,
+    output_enters_fitted_inputs,
 )
 from ..processing.messages import Log
 from ..processing.pipeline import (
@@ -440,18 +441,21 @@ class DTIALPSApplication(QMainWindow):
         point or before a folder is chosen.
 
         Not cached: the folder's contents can change under the app (the user
-        fixes what the checklist reports), and inspection reads only names and
-        headers. Any form change, or the Re-check button, asks again.
+        fixes what the checklist reports), and discovery and inspection read
+        only names and headers. Any form change, or the Re-check button, asks again.
         """
         subjects = fitted_subjects(form_state) if is_fitted(form_state) else []
         if not subjects:
             return None
-        folder = form_state.fitted_dir_raw
+        discovery = discover_fitted_inputs(form_state.fitted_dir_raw, form_state.alps_method)
+        inputs = discovery.paths
         return FittedStart(
-            inspection=inspect_fitted_maps(folder, form_state.alps_method),
-            output_refused=output_enters_fitted_folder(
-                form_state.output_dir, folder, subjects[0].subject_id
-            ),
+            discovery=discovery,
+            inspection=inspect_fitted_inputs(inputs, form_state.alps_method),
+            output_refused=output_enters_fitted_inputs(
+                form_state.output_dir, inputs, subjects[0].subject_id
+            )
+            is not None,
         )
 
     def _missing_tools(self, query: tuple[bool, str, bool]) -> tuple[str, ...]:
@@ -2604,12 +2608,17 @@ class DTIALPSApplication(QMainWindow):
                 )
             return
 
-        batch_state = build_batch_state(form_state, subjects)
+        fitted = self._fitted_start(form_state)
+        batch_state = build_batch_state(form_state, subjects, fitted)
         if is_fitted(form_state):
             # The same refusal the batch route and the CLI make, here so it is a
             # dialog before anything starts rather than a failed worker.
             try:
-                check_fitted_run(batch_state.config, subjects[0].subject_id)
+                check_fitted_run(
+                    batch_state.config,
+                    subjects[0].subject_id,
+                    fitted.discovery if fitted is not None else None,
+                )
             except FittedMapsError as e:
                 QMessageBox.critical(self, "Validation Error", str(e))
                 self._update_run_button_state()

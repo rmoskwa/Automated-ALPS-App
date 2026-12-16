@@ -519,7 +519,7 @@ def preflight(
     What is required follows the start point. A run from raw DWI needs every
     command the ``use_synb0`` route invokes. An ROI-only run (``start_from``
     fitted) needs the FSL registration and warp tools, plus ``dwi2mask`` only
-    when it must register because the fitted-maps folder brings no warp
+    when it must register because the fitted inputs bring no warp
     (``reuses_warp`` false); it never needs a preprocessing or fitting tool,
     and ``use_synb0`` is inert. ``reuses_warp`` is ignored for a raw start.
 
