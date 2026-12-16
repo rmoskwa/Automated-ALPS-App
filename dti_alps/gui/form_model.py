@@ -49,7 +49,6 @@ from ..processing.fitted_maps import (
     DEFAULT_PATTERNS,
     FOUND,
     MISSING,
-    OPTIONAL_ROLES,
     ROLES,
     WARP,
     FittedDiscovery,
@@ -352,6 +351,11 @@ class FormState:
     start_from: str = START_FROM_RAW
     fitted_dir_raw: str = ""
     fitted_rows: tuple[FittedRow, ...] = EMPTY_FITTED_ROWS
+    # Warp reuse (PRD 0031 decision 7): the one choice, for the whole run, of
+    # reading the warp (and brain mask) from the fitted inputs instead of
+    # registering. Run placement, off on every launch: never saved, never in a
+    # protocol file.
+    reuse_warp: bool = False
     # Each role's name pattern (PRD 0030 decision 2), the glob discovery looks
     # for it under. A user preference: never part of the run or the protocol.
     fitted_patterns: Mapping[str, str] = field(default_factory=lambda: dict(DEFAULT_PATTERNS))
@@ -432,15 +436,10 @@ def read_fitted_roles(form_state: FormState) -> tuple[str, ...]:
     The roles the run reads, in order.
 
     The engine's rule (:func:`~dti_alps.processing.fitted_maps.run_roles`),
-    asked with the form's ALPS method and whether the warp row holds a file.
-    While the warp row is ambiguous it is not known which way registration
-    goes, so neither the brain mask nor the preprocessed rows are asked for
-    until the warp is settled.
+    asked with the form's ALPS method and its warp-reuse choice. What the warp
+    row holds does not come into it.
     """
-    warp = _fitted_row(form_state, WARP)
-    if warp.matches and not warp.path:
-        return (*map_roles(form_state.alps_method), WARP)
-    return run_roles(form_state.alps_method, bool(warp.path))
+    return run_roles(form_state.alps_method, form_state.reuse_warp)
 
 
 def visible_fitted_roles(form_state: FormState) -> tuple[str, ...]:
@@ -449,8 +448,8 @@ def visible_fitted_roles(form_state: FormState) -> tuple[str, ...]:
 
     The maps the form's ALPS method reads, then every registration row: the
     warp, the brain mask and the preprocessed DWI and gradients. The
-    registration rows stay put whichever way the warp row goes, so choosing or
-    clearing a warp never adds or removes a row; the ones the run does not
+    registration rows stay put whichever way warp reuse goes, so toggling it
+    never adds or removes a row; the ones the run does not
     read (:func:`read_fitted_roles`) are drawn as :data:`NOT_READ`.
     """
     maps = map_roles(form_state.alps_method)
@@ -553,12 +552,9 @@ def _match_names(row: FittedRow) -> str:
 
 def _not_read_reason(form_state: FormState, role: str) -> str:
     """Why the run does not read ``role``'s row, in the row's own words."""
-    warp = _fitted_row(form_state, WARP)
-    if warp.matches and not warp.path:
-        return "waiting on the warp"
-    if role == BRAIN_MASK:
-        return "not used without a warp"
-    return "not needed with a warp"
+    if role in (WARP, BRAIN_MASK):
+        return "warp reuse is off"
+    return "not needed with warp reuse"
 
 
 def fitted_row_views(
@@ -571,8 +567,9 @@ def fitted_row_views(
     holds. Of the others, a row with a file is ``FOUND`` (saying so when it was
     picked by hand), or :data:`CHECK_PROBLEM` with every failed header check of
     that file. An empty row is ``AMBIGUOUS`` with its matches, ``MISSING`` when
-    the run requires it, or a :data:`CHECK_NOTE` when the run goes ahead
-    without it.
+    the run requires it (the warp included: its row is read only when it is
+    reused), or a :data:`CHECK_NOTE` when the run goes ahead without it, as it
+    does without a brain mask.
     """
     fitted = fitted or FittedStart()
     searched = bool(form_state.fitted_dir_raw)
@@ -597,9 +594,7 @@ def fitted_row_views(
                 f"more than one match ({_match_names(row)}): "
                 "narrow the name pattern or pick one by hand"
             )
-        elif role == WARP:
-            status, detail = CHECK_NOTE, "none chosen: registration will run"
-        elif role in OPTIONAL_ROLES:
+        elif role == BRAIN_MASK:
             status, detail = CHECK_NOTE, "optional"
         elif searched:
             status, detail = (
@@ -680,12 +675,11 @@ def preflight_query(form_state: FormState) -> tuple[bool, str, bool]:
     The arguments for the engine's ``preflight``: route, start point, warp reuse.
 
     An ROI-only run never takes the synB0 route, and needs ``dwi2mask`` unless
-    the warp row holds a file. Until it does the warp is assumed absent, so the
-    strip never under-reports what the run may need.
+    the warp is reused: the form's warp-reuse choice, whatever its rows hold.
     """
     if not is_fitted(form_state):
         return (form_state.use_synb0, START_FROM_RAW, False)
-    return (False, START_FROM_FITTED, WARP in fitted_inputs(form_state))
+    return (False, START_FROM_FITTED, form_state.reuse_warp)
 
 
 def _ready_text(subject_count: int, roi_only: bool) -> str:
@@ -786,9 +780,10 @@ def _fitted_input_blockers(form_state: FormState, fitted: FittedStart) -> list[B
 
     Every required role with no file collapses to the one row "Missing fitted
     inputs", like "No subjects added": the table on the page says which. Named
-    on their own are any role but the brain mask whose name pattern matched
-    more than one (a warp is never guessed at, and never assumed absent while
-    there are two), and each failed header check.
+    on their own are a warp that is to be reused and is not there (turning warp
+    reuse off is the other way out), any role but the brain mask whose name
+    pattern matched more than one (a warp is never guessed at), and each failed
+    header check.
     """
     rows = [_fitted_row(form_state, role) for role in read_fitted_roles(form_state)]
     blockers: list[Blocker] = []
@@ -800,7 +795,9 @@ def _fitted_input_blockers(form_state: FormState, fitted: FittedStart) -> list[B
             label = ROLE_LABELS[row.role]
             text = f"{label}: more than one match ({_match_names(row)}); pick one by hand"
             blockers.append(Blocker(text, NAV_DATA_INPUT))
-        elif row.role not in OPTIONAL_ROLES:
+        elif row.role == WARP:
+            blockers.append(Blocker("No registration warp to reuse", NAV_DATA_INPUT))
+        elif row.role != BRAIN_MASK:
             missing = True
     if missing:
         blockers.insert(0, Blocker("Missing fitted inputs", NAV_DATA_INPUT))

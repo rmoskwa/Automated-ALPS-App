@@ -119,13 +119,14 @@ def run_roles(alps_method: str, reuses_warp: bool) -> tuple[str, ...]:
     """
     The roles a run using ``alps_method`` reads, in report order.
 
-    The maps the method needs and the warp, always. With a warp to reuse, the
-    brain mask too; without one, the preprocessed DWI and gradients that
-    registration reads instead, and no brain mask. Everything but the warp and
-    the brain mask (:data:`OPTIONAL_ROLES`) is required.
+    The maps the method needs, always. When the warp is reused, the warp and
+    the brain mask too; when it is not, the preprocessed DWI and gradients that
+    registration reads instead. Everything but the warp and the brain mask
+    (:data:`OPTIONAL_ROLES`) is required by the engine; a front end that asks
+    for warp reuse outright holds a missing warp against the run itself.
     """
-    registration = (BRAIN_MASK,) if reuses_warp else _REGISTRATION_INPUTS
-    return (*map_roles(alps_method), WARP, *registration)
+    registration = (WARP, BRAIN_MASK) if reuses_warp else _REGISTRATION_INPUTS
+    return (*map_roles(alps_method), *registration)
 
 
 @dataclass(frozen=True)

@@ -67,7 +67,7 @@ from dti_alps.processing.fitted_maps import (
 )
 from dti_alps.processing.state import BatchConfig, BatchState, OutputConfig, PipelineState
 from dti_alps.processing.validators import is_readout_valid, validate_runnable
-from tests.test_fitted_maps import LAB_SUFFIXES, PAS_SUFFIXES, make_folder, save_map
+from tests.test_fitted_maps import DWI_NAMES, LAB_SUFFIXES, PAS_SUFFIXES, make_folder, save_map
 
 
 def _valid_subject(subject_id: str = "sub-01") -> SubjectFiles:
@@ -716,6 +716,11 @@ def _fitted_form(folder="", **overrides) -> FormState:
     return FormState(start_from="fitted", fitted_dir_raw=str(folder), **overrides)
 
 
+def _reuse_form(folder="", **overrides) -> FormState:
+    """:func:`_fitted_form` with warp reuse turned on."""
+    return _fitted_form(folder, reuse_warp=True, **overrides)
+
+
 def _row(rows, role) -> FittedRow:
     return next(r for r in rows if r.role == role)
 
@@ -918,25 +923,33 @@ class TestFittedRowVisibility:
         for method in ("ALPS-PAS", "Both"):
             assert pas <= set(visible_fitted_roles(_fitted_form(alps_method=method)))
 
-    def test_every_registration_row_shows_with_or_without_a_warp(self):
-        """Choosing or clearing a warp never adds or removes a row."""
+    def test_every_registration_row_shows_whichever_way_warp_reuse_goes(self):
+        """Toggling warp reuse, or choosing a warp, never adds or removes a row."""
         shown = ("FA", "tensor", "V1", *self.REGISTRATION_ROWS)
 
-        assert visible_fitted_roles(_fitted_form(alps_method="ALPS-LAB")) == shown
-        with_warp = _fitted_form(alps_method="ALPS-LAB", fitted_rows=self.WARP_ROWS)
-        assert visible_fitted_roles(with_warp) == shown
+        for reuse_warp in (False, True):
+            for rows in (EMPTY_FITTED_ROWS, self.WARP_ROWS):
+                form = _fitted_form(alps_method="ALPS-LAB", fitted_rows=rows, reuse_warp=reuse_warp)
+                assert visible_fitted_roles(form) == shown
 
-    def test_with_a_warp_the_run_reads_the_mask_and_not_the_preprocessed_files(self):
-        form = _fitted_form(alps_method="ALPS-LAB", fitted_rows=self.WARP_ROWS)
+    def test_warp_reuse_is_off_until_asked_for(self):
+        assert FormState().reuse_warp is False
+
+    @pytest.mark.parametrize("rows", [EMPTY_FITTED_ROWS, WARP_ROWS], ids=["no_warp", "warp"])
+    def test_reusing_the_warp_the_run_reads_it_and_the_mask(self, rows):
+        """The flag decides, not whether the warp row holds a file."""
+        form = _fitted_form(alps_method="ALPS-LAB", fitted_rows=rows, reuse_warp=True)
 
         assert read_fitted_roles(form) == ("FA", "tensor", "V1", "warp", "brain_mask")
 
-    def test_without_a_warp_the_run_reads_the_preprocessed_files_and_no_mask(self):
-        assert read_fitted_roles(_fitted_form(alps_method="ALPS-LAB")) == (
+    @pytest.mark.parametrize("rows", [EMPTY_FITTED_ROWS, WARP_ROWS], ids=["no_warp", "warp"])
+    def test_not_reusing_the_warp_the_run_reads_the_preprocessed_files(self, rows):
+        form = _fitted_form(alps_method="ALPS-LAB", fitted_rows=rows)
+
+        assert read_fitted_roles(form) == (
             "FA",
             "tensor",
             "V1",
-            "warp",
             "dwi_preproc",
             "bvecs_preproc",
             "bvals_preproc",
@@ -947,11 +960,25 @@ class TestFittedRowVisibility:
         rows = self.WARP_ROWS
         for role in ("FA", "L2", "dwi_preproc"):
             rows = pick_fitted_file(rows, role, f"/maps/{role}.nii.gz")
-        form = _fitted_form(alps_method="ALPS-LAB", fitted_rows=rows)
+        form = _fitted_form(alps_method="ALPS-LAB", fitted_rows=rows, reuse_warp=True)
 
         assert fitted_inputs(form) == {"FA": "/maps/FA.nii.gz", "warp": "/reg/warp.nii.gz"}
         assert build_batch_state(form, []).config.fitted_inputs == fitted_inputs(form)
         assert _paths(form.fitted_rows)["dwi_preproc"] == "/maps/dwi_preproc.nii.gz"
+
+    def test_a_warp_that_is_not_reused_is_not_a_fitted_input(self):
+        """Warp reuse off: the row keeps its warp, and the run registers instead."""
+        rows = self.WARP_ROWS
+        for role in ("FA", "brain_mask", "dwi_preproc"):
+            rows = pick_fitted_file(rows, role, f"/maps/{role}.nii.gz")
+        form = _fitted_form(alps_method="ALPS-LAB", fitted_rows=rows)
+
+        assert fitted_inputs(form) == {
+            "FA": "/maps/FA.nii.gz",
+            "dwi_preproc": "/maps/dwi_preproc.nii.gz",
+        }
+        assert build_batch_state(form, []).config.fitted_inputs == fitted_inputs(form)
+        assert _paths(form.fitted_rows)["warp"] == "/reg/warp.nii.gz"
 
 
 class TestFittedStartPointBuild:
@@ -959,7 +986,7 @@ class TestFittedStartPointBuild:
 
     def test_start_point_is_protocol_and_the_fitted_inputs_are_run_placement(self, tmp_path):
         folder = make_folder(tmp_path, suffixes=("FA", "tensor", "V1"))
-        form = _fitted_form(folder, alps_method="ALPS-LAB")
+        form = _reuse_form(folder, alps_method="ALPS-LAB")
 
         config = build_batch_state(form, []).config
 
@@ -989,7 +1016,7 @@ class TestFittedStartPointBuild:
     def test_saved_protocol_names_the_start_point_and_never_a_fitted_input(self, tmp_path):
         path = tmp_path / "protocol.json"
         folder = make_folder(tmp_path)
-        write_protocol(path, build_batch_state(_fitted_form(folder), []).config)
+        write_protocol(path, build_batch_state(_reuse_form(folder), []).config)
 
         assert '"start_from": "fitted"' in path.read_text()
         assert "scan7" not in path.read_text()
@@ -1020,7 +1047,7 @@ class TestFittedStartPointBuild:
     def test_no_fa_file_is_no_subject(self, tmp_path):
         folder = make_folder(tmp_path, suffixes=("tensor", "V1"))
 
-        assert fitted_subjects(_fitted_form(folder)) == []
+        assert fitted_subjects(_reuse_form(folder)) == []
 
 
 def _fitted_start(form: FormState) -> FittedStart:
@@ -1052,7 +1079,7 @@ class TestFittedStartPointReadiness:
     """compute_readiness() / compute_blockers() for an ROI-only run (PRD 0028, PRD 0030)."""
 
     def test_complete_rows_are_ready_and_say_roi_only(self, tmp_path):
-        form = _fitted_form(make_folder(tmp_path), alps_method="Both")
+        form = _reuse_form(make_folder(tmp_path), alps_method="Both")
 
         readiness = _fitted_readiness(form)
 
@@ -1080,7 +1107,7 @@ class TestFittedStartPointReadiness:
         assert _fitted_readiness(form).has_subjects is False
 
     def test_missing_roles_share_one_blocker(self, tmp_path):
-        form = _fitted_form(make_folder(tmp_path, suffixes=("V1",)), alps_method="ALPS-LAB")
+        form = _reuse_form(make_folder(tmp_path, suffixes=("V1",)), alps_method="ALPS-LAB")
 
         assert _fitted_blockers(form) == _data_input("Missing fitted inputs")
         assert _fitted_readiness(form).can_run is False
@@ -1089,7 +1116,7 @@ class TestFittedStartPointReadiness:
         folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
         save_map(folder / "other_FA.nii.gz")
 
-        assert _fitted_blockers(_fitted_form(folder, alps_method="ALPS-LAB")) == _data_input(
+        assert _fitted_blockers(_reuse_form(folder, alps_method="ALPS-LAB")) == _data_input(
             "FA map: more than one match (other_FA.nii.gz, scan7_FA.nii.gz); pick one by hand"
         )
 
@@ -1097,7 +1124,7 @@ class TestFittedStartPointReadiness:
         folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
         save_map(folder / "other_FA.nii.gz")
         rows = pick_fitted_file(_discovered(folder), "FA", str(folder / "scan7_FA.nii.gz"))
-        form = _fitted_form(folder, alps_method="ALPS-LAB", fitted_rows=rows)
+        form = _reuse_form(folder, alps_method="ALPS-LAB", fitted_rows=rows)
 
         assert _fitted_blockers(form) == []
         assert _fitted_readiness(form).can_run is True
@@ -1105,9 +1132,9 @@ class TestFittedStartPointReadiness:
     def test_pas_maps_block_only_when_the_alps_method_needs_them(self, tmp_path):
         folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
 
-        assert _fitted_blockers(_fitted_form(folder, alps_method="ALPS-LAB")) == []
+        assert _fitted_blockers(_reuse_form(folder, alps_method="ALPS-LAB")) == []
         for method in ("ALPS-PAS", "Both"):
-            assert _fitted_blockers(_fitted_form(folder, alps_method=method)) == _data_input(
+            assert _fitted_blockers(_reuse_form(folder, alps_method=method)) == _data_input(
                 "Missing fitted inputs"
             )
 
@@ -1115,7 +1142,7 @@ class TestFittedStartPointReadiness:
         folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
         save_map(folder / "scan7_tensor.nii.gz", volumes=5)
         save_map(folder / "scan7_V1.nii.gz", grid=(9, 9, 9), volumes=3)
-        form = _fitted_form(folder, alps_method="ALPS-LAB")
+        form = _reuse_form(folder, alps_method="ALPS-LAB")
 
         blockers = _fitted_blockers(form)
 
@@ -1124,41 +1151,62 @@ class TestFittedStartPointReadiness:
         assert blockers[1].text.startswith("scan7_V1.nii.gz is on a different grid")
         assert _fitted_readiness(form).can_run is False
 
-    def test_without_a_warp_the_registration_inputs_are_required(self, tmp_path):
+    def test_not_reusing_the_warp_the_registration_inputs_are_required(self, tmp_path):
         folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES, warp=False, dwi=())
 
         assert _fitted_blockers(_fitted_form(folder, alps_method="ALPS-LAB")) == _data_input(
             "Missing fitted inputs"
         )
 
-    def test_without_a_warp_rows_with_the_registration_inputs_are_ready(self, tmp_path):
+    def test_not_reusing_the_warp_rows_with_the_registration_inputs_are_ready(self, tmp_path):
         form = _fitted_form(make_folder(tmp_path, warp=False), alps_method="Both")
 
         assert _fitted_blockers(form) == []
         assert _fitted_readiness(form).can_run is True
 
-    def test_more_than_one_warp_blocks_even_with_the_registration_inputs(self, tmp_path):
-        """Two warps never read as "no warp, so register"."""
+    def test_a_discovered_warp_does_not_stand_in_for_the_registration_inputs(self, tmp_path):
+        """Warp reuse off: the warp in the folder is not read, so the run must register."""
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
+        form = _fitted_form(folder, alps_method="ALPS-LAB")
+
+        assert _fitted_blockers(form) == _data_input("Missing fitted inputs")
+
+        for name in DWI_NAMES:
+            (folder / f"scan7_{name}").write_bytes(b"")
+        form = _fitted_form(folder, alps_method="ALPS-LAB")
+
+        assert _fitted_blockers(form) == []
+        assert _fitted_readiness(form).can_run is True
+        assert "warp" not in build_batch_state(form, []).config.fitted_inputs
+
+    def test_reusing_the_warp_a_missing_one_is_a_blocker_that_says_so(self, tmp_path):
+        """The preprocessed files in the folder do not make up for it."""
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES, warp=False)
+        form = _reuse_form(folder, alps_method="ALPS-LAB")
+
+        assert _fitted_blockers(form) == _data_input("No registration warp to reuse")
+        assert _fitted_readiness(form).can_run is False
+
+    def test_a_missing_warp_is_listed_after_the_other_missing_inputs(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=("V1",), warp=False)
+        form = _reuse_form(folder, alps_method="ALPS-LAB")
+
+        assert _fitted_blockers(form) == _data_input(
+            "Missing fitted inputs", "No registration warp to reuse"
+        )
+
+    def test_more_than_one_warp_blocks_only_when_the_warp_is_reused(self, tmp_path):
+        """Two warps are never guessed between, and never matter to a run that registers."""
         folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES, warp=False)
         (folder / "registration").mkdir()
         for name in ("a", "b"):
             (folder / "registration" / f"{name}_jhu2subject_warp_coef.nii.gz").write_bytes(b"")
-        form = _fitted_form(folder, alps_method="ALPS-LAB")
 
-        assert _fitted_blockers(form) == _data_input(
+        assert _fitted_blockers(_reuse_form(folder, alps_method="ALPS-LAB")) == _data_input(
             "Registration warp: more than one match (a_jhu2subject_warp_coef.nii.gz, "
             "b_jhu2subject_warp_coef.nii.gz); pick one by hand"
         )
-        assert _fitted_readiness(form).can_run is False
-
-    def test_more_than_one_warp_asks_for_nothing_else_until_it_is_settled(self, tmp_path):
-        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
-        (folder / "registration" / "other_jhu2subject_warp_coef.nii.gz").write_bytes(b"")
-        form = _fitted_form(folder, alps_method="ALPS-LAB")
-
-        assert read_fitted_roles(form) == ("FA", "tensor", "V1", "warp")
-        (blocker,) = _fitted_blockers(form)
-        assert blocker.text.startswith("Registration warp: more than one match (")
+        assert _fitted_blockers(_fitted_form(folder, alps_method="ALPS-LAB")) == []
 
     def test_files_picked_by_hand_from_other_folders_make_a_ready_run(self, tmp_path):
         """Maps in one folder; the tensor and the warp each from somewhere else."""
@@ -1171,7 +1219,7 @@ class TestFittedStartPointReadiness:
             EMPTY_FITTED_ROWS, "tensor", str(tmp_path / "tensors" / "dt.nii.gz")
         )
         rows = pick_fitted_file(rows, "warp", str(tmp_path / "reg" / "warp.nii.gz"))
-        form = _fitted_form(folder, alps_method="ALPS-LAB", fitted_rows=_discovered(folder, rows))
+        form = _reuse_form(folder, alps_method="ALPS-LAB", fitted_rows=_discovered(folder, rows))
 
         assert _fitted_blockers(form) == []
         assert _fitted_readiness(form).can_run is True
@@ -1186,7 +1234,7 @@ class TestFittedStartPointReadiness:
             EMPTY_FITTED_ROWS, "tensor", str(tmp_path / "tensors" / "dt.nii.gz")
         )
         output = {"maps": folder, "maps_parent": folder.parent, "tensor": tmp_path / "tensors"}
-        form = _fitted_form(
+        form = _reuse_form(
             folder,
             alps_method="ALPS-LAB",
             fitted_rows=_discovered(folder, rows),
@@ -1200,13 +1248,13 @@ class TestFittedStartPointReadiness:
         assert _fitted_readiness(form).can_run is False
 
     def test_missing_output_folder_still_blocks(self, tmp_path):
-        form = _fitted_form(make_folder(tmp_path), alps_method="Both", output_dir="")
+        form = _reuse_form(make_folder(tmp_path), alps_method="Both", output_dir="")
 
         assert _fitted_blockers(form) == _data_input("Output folder not set")
 
     def test_settings_of_stages_that_will_not_run_never_block(self, tmp_path):
         """Readout time, the reverse-PE image and the synB0 folder belong to hidden pages."""
-        form = _fitted_form(
+        form = _reuse_form(
             make_folder(tmp_path),
             alps_method="Both",
             readout_auto=False,
@@ -1220,7 +1268,7 @@ class TestFittedStartPointReadiness:
         assert _fitted_readiness(form).can_run is True
 
     def test_roi_shapes_and_tools_block_as_on_the_raw_start_point(self, tmp_path):
-        form = _fitted_form(make_folder(tmp_path), alps_method="Both", roi_shapes=())
+        form = _reuse_form(make_folder(tmp_path), alps_method="Both", roi_shapes=())
 
         assert _fitted_blockers(form, ["fnirt"]) == [
             Blocker("Add at least one ROI shape", NAV_ROI),
@@ -1243,13 +1291,13 @@ class TestFittedStartPointReadiness:
         save_map(bad_header / "scan7_tensor.nii.gz", volumes=5)
         out = str(tmp_path / "out")
         forms = [
-            _fitted_form(good, alps_method="Both", output_dir=out),
-            _fitted_form(good, alps_method="Both", output_dir=str(good.parent)),
-            _fitted_form(good, alps_method="Both", output_dir=""),
-            _fitted_form(good, alps_method="Both", output_dir="/out", roi_shapes=()),
-            _fitted_form(no_fa, alps_method="ALPS-LAB", output_dir=out),
-            _fitted_form(no_tensor, alps_method="ALPS-LAB", output_dir=out),
-            _fitted_form(bad_header, alps_method="ALPS-LAB", output_dir=out),
+            _reuse_form(good, alps_method="Both", output_dir=out),
+            _reuse_form(good, alps_method="Both", output_dir=str(good.parent)),
+            _reuse_form(good, alps_method="Both", output_dir=""),
+            _reuse_form(good, alps_method="Both", output_dir="/out", roi_shapes=()),
+            _reuse_form(no_fa, alps_method="ALPS-LAB", output_dir=out),
+            _reuse_form(no_tensor, alps_method="ALPS-LAB", output_dir=out),
+            _reuse_form(bad_header, alps_method="ALPS-LAB", output_dir=out),
             _fitted_form(output_dir=out),
         ]
 
@@ -1276,15 +1324,16 @@ class TestPreflightQuery:
     def test_raw_start_point_asks_by_route(self):
         assert preflight_query(FormState(use_synb0=True)) == (True, "raw", False)
 
-    def test_fitted_start_point_says_whether_a_warp_is_reused(self, tmp_path):
-        with_warp = _fitted_form(make_folder(tmp_path / "a"))
-        without = _fitted_form(make_folder(tmp_path / "b", warp=False))
+    def test_fitted_start_point_passes_on_the_warp_reuse_choice(self, tmp_path):
+        """The flag, whatever the warp row holds: off means registration's tools are asked for."""
+        with_warp = make_folder(tmp_path / "a")
+        without = make_folder(tmp_path / "b", warp=False)
 
-        assert preflight_query(with_warp) == (False, "fitted", True)
-        assert preflight_query(without) == (False, "fitted", False)
+        for folder in (with_warp, without):
+            assert preflight_query(_reuse_form(folder)) == (False, "fitted", True)
+            assert preflight_query(_fitted_form(folder)) == (False, "fitted", False)
 
-    def test_fitted_start_point_with_nothing_chosen_assumes_registration(self):
-        """Nothing chosen yet: ask for the larger tool set, never the smaller."""
+    def test_fitted_start_point_never_takes_the_synb0_route(self):
         assert preflight_query(_fitted_form(use_synb0=True)) == (False, "fitted", False)
 
 
@@ -1294,32 +1343,68 @@ class TestFittedRowViews:
     def _views(self, form: FormState) -> list[FittedRowView]:
         return fitted_row_views(form, _fitted_start(form))
 
-    def test_an_untouched_form_asks_for_every_required_role(self):
+    def test_an_untouched_form_asks_for_what_registration_reads(self):
+        """Warp reuse starts off: the warp and brain-mask rows are not read."""
         assert self._views(_fitted_form(alps_method="ALPS-LAB")) == [
             FittedRowView("FA", "FA map", "", "missing", "no file chosen"),
             FittedRowView("tensor", "Tensor", "", "missing", "no file chosen"),
             FittedRowView("V1", "V1 map", "", "missing", "no file chosen"),
-            FittedRowView(
-                "warp", "Registration warp", "", "note", "none chosen: registration will run"
-            ),
-            FittedRowView("brain_mask", "Brain mask", "", "not_read", "not used without a warp"),
+            FittedRowView("warp", "Registration warp", "", "not_read", "warp reuse is off"),
+            FittedRowView("brain_mask", "Brain mask", "", "not_read", "warp reuse is off"),
             FittedRowView("dwi_preproc", "Preprocessed DWI", "", "missing", "no file chosen"),
             FittedRowView("bvecs_preproc", "Preprocessed bvecs", "", "missing", "no file chosen"),
             FittedRowView("bvals_preproc", "Preprocessed bvals", "", "missing", "no file chosen"),
+        ]
+
+    def test_reusing_the_warp_an_empty_warp_row_is_missing(self, tmp_path):
+        views = self._views(_reuse_form(alps_method="ALPS-LAB"))
+
+        assert [(v.role, v.status, v.detail) for v in views[3:5]] == [
+            ("warp", "missing", "no file chosen"),
+            ("brain_mask", "note", "optional"),
+        ]
+
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES, warp=False)
+        warp = next(v for v in self._views(_reuse_form(folder)) if v.role == "warp")
+
+        assert (warp.status, warp.detail) == (
+            "missing",
+            "no registration/*_jhu2subject_warp_coef.nii.gz in the folder",
+        )
+
+    def test_a_warp_that_is_not_reused_is_greyed_out_with_its_path_kept(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
+        (folder / "registration" / "scan7_brain_mask.nii.gz").write_bytes(b"")
+
+        views = self._views(_fitted_form(folder, alps_method="ALPS-LAB"))
+
+        assert [(v.role, v.path, v.status, v.detail) for v in views[3:5]] == [
+            (
+                "warp",
+                str(folder / "registration" / "scan7_jhu2subject_warp_coef.nii.gz"),
+                "not_read",
+                "warp reuse is off",
+            ),
+            (
+                "brain_mask",
+                str(folder / "registration" / "scan7_brain_mask.nii.gz"),
+                "not_read",
+                "warp reuse is off",
+            ),
         ]
 
     def test_found_rows_show_their_path_and_the_mask_row_is_optional(self, tmp_path):
         folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
         warp = folder / "registration" / "scan7_jhu2subject_warp_coef.nii.gz"
 
-        assert self._views(_fitted_form(folder, alps_method="ALPS-LAB")) == [
+        assert self._views(_reuse_form(folder, alps_method="ALPS-LAB")) == [
             FittedRowView("FA", "FA map", str(folder / "scan7_FA.nii.gz"), "found"),
             FittedRowView("tensor", "Tensor", str(folder / "scan7_tensor.nii.gz"), "found"),
             FittedRowView("V1", "V1 map", str(folder / "scan7_V1.nii.gz"), "found"),
             FittedRowView("warp", "Registration warp", str(warp), "found"),
             FittedRowView("brain_mask", "Brain mask", "", "note", "optional"),
             *(
-                FittedRowView(role, label, "", "not_read", "not needed with a warp")
+                FittedRowView(role, label, "", "not_read", "not needed with warp reuse")
                 for role, label in (
                     ("dwi_preproc", "Preprocessed DWI"),
                     ("bvecs_preproc", "Preprocessed bvecs"),
@@ -1332,31 +1417,20 @@ class TestFittedRowViews:
         folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
         rows = pick_fitted_file(_discovered(folder), "dwi_preproc", "/maps/dwi.nii.gz")
 
-        views = self._views(_fitted_form(folder, alps_method="ALPS-LAB", fitted_rows=rows))
+        views = self._views(_reuse_form(folder, alps_method="ALPS-LAB", fitted_rows=rows))
 
         dwi = next(v for v in views if v.role == "dwi_preproc")
         assert (dwi.path, dwi.status, dwi.detail) == (
             "/maps/dwi.nii.gz",
             "not_read",
-            "not needed with a warp",
+            "not needed with warp reuse",
         )
-
-    def test_while_the_warp_is_ambiguous_the_registration_rows_wait_on_it(self, tmp_path):
-        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
-        (folder / "registration" / "other_jhu2subject_warp_coef.nii.gz").write_bytes(b"")
-
-        views = self._views(_fitted_form(folder, alps_method="ALPS-LAB"))
-
-        assert [(v.role, v.status, v.detail) for v in views[-4:]] == [
-            (role, "not_read", "waiting on the warp")
-            for role in ("brain_mask", "dwi_preproc", "bvecs_preproc", "bvals_preproc")
-        ]
 
     def test_a_hand_picked_row_says_so(self, tmp_path):
         folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
         rows = pick_fitted_file(_discovered(folder), "FA", str(folder / "scan7_FA.nii.gz"))
 
-        views = self._views(_fitted_form(folder, alps_method="ALPS-LAB", fitted_rows=rows))
+        views = self._views(_reuse_form(folder, alps_method="ALPS-LAB", fitted_rows=rows))
 
         assert [(v.status, v.detail) for v in views[:2]] == [
             ("found", "picked by hand"),
@@ -1367,7 +1441,7 @@ class TestFittedRowViews:
         folder = make_folder(tmp_path, suffixes=("FA", "V1"))
         save_map(folder / "other_FA.nii.gz")
 
-        views = self._views(_fitted_form(folder, alps_method="ALPS-LAB"))
+        views = self._views(_reuse_form(folder, alps_method="ALPS-LAB"))
 
         assert [(v.path, v.status, v.detail) for v in views[:2]] == [
             (
@@ -1383,7 +1457,7 @@ class TestFittedRowViews:
         folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
         for name in ("a", "b"):
             (folder / "registration" / f"{name}_brain_mask.nii.gz").write_bytes(b"")
-        form = _fitted_form(folder, alps_method="ALPS-LAB")
+        form = _reuse_form(folder, alps_method="ALPS-LAB")
 
         mask = next(v for v in self._views(form) if v.role == "brain_mask")
 
@@ -1398,7 +1472,7 @@ class TestFittedRowViews:
         folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
         save_map(folder / "scan7_tensor.nii.gz", volumes=5)
 
-        views = self._views(_fitted_form(folder, alps_method="ALPS-LAB"))
+        views = self._views(_reuse_form(folder, alps_method="ALPS-LAB"))
 
         assert [v.status for v in views[:3]] == ["found", "problem", "found"]
         assert views[1].detail.startswith("scan7_tensor.nii.gz has dimensions")

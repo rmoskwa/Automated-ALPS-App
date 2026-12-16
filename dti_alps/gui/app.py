@@ -221,7 +221,7 @@ _FITTED_SECTIONS = (
     ),
     (
         "Registration",
-        "Without a warp, registration runs from the preprocessed DWI, bvecs and bvals.",
+        "Registration runs from the preprocessed DWI, bvecs and bvals, unless the warp is reused.",
         tuple(role for role in ROLES if role not in _FITTED_MAP_ROLES),
     ),
 )
@@ -569,6 +569,7 @@ class DTIALPSApplication(QMainWindow):
             start_from=self._start_from(),
             fitted_dir_raw=self.fitted_dir_searched,
             fitted_rows=self.fitted_rows,
+            reuse_warp=self._checked("reuse_warp_check", False),
             fitted_patterns=self.fitted_patterns,
             id_depth=self.id_depth_spin.value(),
             roi_shapes=tuple(self.roi_shapes),
@@ -1130,6 +1131,17 @@ class DTIALPSApplication(QMainWindow):
         id_row.addWidget(self.fitted_id_depth_spin)
         box.addLayout(id_row)
 
+        # Warp reuse: one choice for the whole run. Off on every launch and
+        # never saved (PRD 0031 decision 15).
+        self.reuse_warp_check = QCheckBox("Reuse each folder's registration warp")
+        self.reuse_warp_check.setToolTip(
+            "On: the warp (and the brain mask, when there is one) is read from the fitted "
+            "inputs and registration is skipped.\n"
+            "Off: registration runs from the preprocessed DWI, bvecs and bvals."
+        )
+        self.reuse_warp_check.toggled.connect(self._update_run_button_state)
+        box.addWidget(self.reuse_warp_check)
+
         box.addWidget(_hline())
 
         # One grid for every row, so the columns line up. Every role's row is
@@ -1332,8 +1344,7 @@ class DTIALPSApplication(QMainWindow):
         """
         Empty one row, hand-picked or discovered.
 
-        Discovery is not run again here: the row stays empty (which is how a
-        discovered warp is dropped to make registration run) until the next
+        Discovery is not run again here: the row stays empty until the next
         folder Browse or Re-check, which may fill it.
         """
         self.fitted_rows = clear_fitted_row(self.fitted_rows, role)
@@ -2976,8 +2987,8 @@ class DTIALPSApplication(QMainWindow):
 
         batch_state = build_batch_state(form_state, subjects)
         if is_fitted(form_state):
-            # A row the strip still lists (an ambiguous warp reads to the
-            # engine as "no warp, register") stops the run here too.
+            # A row the strip still lists (a warp to reuse that is missing reads
+            # to the engine as "no warp, register") stops the run here too.
             fitted = self._fitted_start(form_state)
             unmet = [
                 blocker.text
