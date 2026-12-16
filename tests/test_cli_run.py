@@ -1065,6 +1065,68 @@ class TestEquivalentCommand:
 
         assert command == "dti-alps run --fitted <FITTED_MAPS_FOLDER> --output /out"
 
+    def test_default_patterns_and_no_picked_file_add_nothing(self):
+        from dti_alps.processing.fitted_maps import DEFAULT_PATTERNS
+
+        command = run_verb.equivalent_command(
+            [], "/out", fitted_dir="/maps", fitted_patterns=dict(DEFAULT_PATTERNS), fitted_files={}
+        )
+
+        assert command == "dti-alps run --fitted /maps --output /out"
+
+    def test_a_changed_pattern_and_a_picked_file_follow_the_folder_in_role_order(self):
+        from dti_alps.processing.fitted_maps import DEFAULT_PATTERNS
+
+        command = run_verb.equivalent_command(
+            [],
+            "/out",
+            fitted_dir="/maps",
+            fitted_patterns={**DEFAULT_PATTERNS, "V1": "*_principal.nii.gz", "FA": "fa/*.nii.gz"},
+            fitted_files={"warp": "/reg/my warp.nii.gz", "tensor": "/t/dt.nii.gz"},
+        )
+
+        assert command == (
+            "dti-alps run --fitted /maps "
+            "--fitted-pattern FA='fa/*.nii.gz' --fitted-pattern V1='*_principal.nii.gz' "
+            "--fitted-file tensor=/t/dt.nii.gz --fitted-file warp='/reg/my warp.nii.gz' "
+            "--output /out"
+        )
+
+    def test_patterns_are_still_emitted_beside_the_folder_placeholder(self):
+        command = run_verb.equivalent_command(
+            [], "/out", fitted_dir="", fitted_patterns={"FA": "*_fa.nii.gz"}
+        )
+
+        assert command == (
+            "dti-alps run --fitted <FITTED_MAPS_FOLDER> --fitted-pattern FA='*_fa.nii.gz' "
+            "--output /out"
+        )
+
+    def test_a_run_from_raw_dwi_never_carries_the_fitted_flags(self):
+        command = run_verb.equivalent_command(
+            ["/a"], "/out", fitted_patterns={"FA": "*_fa.nii.gz"}, fitted_files={"FA": "/x"}
+        )
+
+        assert command == "dti-alps run --subjects /a --output /out"
+
+    def test_the_rendered_overrides_parse_back(self):
+        import shlex
+
+        rendered = run_verb.equivalent_command(
+            [],
+            "/out",
+            fitted_dir="/maps",
+            fitted_patterns={"warp": "reg dir/*_warp.nii.gz"},
+            fitted_files={"FA": "/my maps/it's FA.nii.gz"},
+        )
+        args = build_parser().parse_args(shlex.split(rendered)[1:])
+
+        assert run_verb.validate_data_flags(args) is None
+        assert run_verb.fitted_overrides(args) == (
+            {"warp": "reg dir/*_warp.nii.gz"},
+            {"FA": "/my maps/it's FA.nii.gz"},
+        )
+
     def test_the_rendered_roi_only_command_parses_back(self):
         import shlex
 

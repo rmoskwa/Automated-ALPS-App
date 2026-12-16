@@ -63,7 +63,8 @@ The engine has two, and neither is a client of the other.
 - **Fitted-maps folder** — one subject's folder of fitted inputs, searched by the name
   patterns. Optional for a single subject, whose files may instead be **picked by
   hand** from anywhere; with two or more subjects every subject is a fitted-maps
-  folder and nothing is picked by hand.
+  folder and nothing is picked by hand. The CLI always takes one (`--fitted DIR`)
+  and lays `--fitted-file ROLE=PATH` over it, its form of picking by hand.
 - **Folder layout** — the assumption that every fitted-maps folder in a run names its
   files the same way, so one set of name patterns finds every role in every folder.
   All or nothing: a folder either fits the layout or has an issue; it is never
@@ -79,7 +80,9 @@ The engine has two, and neither is a client of the other.
 - **Name pattern** — the glob that discovery matches, relative to the fitted-maps
   folder, to find one role's file: `*_FA.nii.gz` by default, `*_fractional.nii.gz` or
   `dti_FA.nii.gz` for data named another way. Describes how the user's data is named,
-  so it is neither protocol nor run placement but a remembered user preference.
+  so it is neither protocol nor run placement but a remembered user preference. The
+  CLI remembers none: it takes each one that is not the default as
+  `--fitted-pattern ROLE=GLOB`.
   _Avoid_: extension (`_fractional` is not one); suffix (a pattern may be a prefix).
 - **Page** — one screen of the GUI that the user navigates to. A page may configure a
   stage, but it isn't one: Data Input, synB0-DISCO, Output Setup, Batch Results,

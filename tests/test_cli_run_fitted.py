@@ -33,6 +33,19 @@ def _parse(*argv):
     return build_parser().parse_args(["run", *argv])
 
 
+def _saved(path, data) -> str:
+    """Write ``data`` as an image at ``path`` and return the path."""
+    save_image(path, data)
+    return str(path)
+
+
+def _elsewhere(tmp_path):
+    """A directory outside both the fitted-maps folder and the output directory."""
+    folder = tmp_path / "elsewhere"
+    folder.mkdir(exist_ok=True)
+    return folder
+
+
 def _stages_line(out):
     """The one dry-run line that lists the stages, whitespace-normalised."""
     (line,) = [line for line in out.splitlines() if line.strip().startswith("stages:")]
@@ -158,13 +171,66 @@ class TestFlagsWithNoEffect:
         assert run_verb.validate_data_flags(args) is None
 
 
+class TestOverrideFlags:
+    """``--fitted-pattern`` and ``--fitted-file``: the usage errors (issue #68)."""
+
+    def _error(self, capsys, *argv):
+        code = run_verb.execute(_parse("--output", "/o", *argv))
+        return code, capsys.readouterr().err
+
+    @pytest.mark.parametrize("flag", ["--fitted-pattern", "--fitted-file"])
+    def test_either_flag_without_fitted_is_a_usage_error(self, capsys, flag):
+        code, err = self._error(capsys, "--subjects", "/data", flag, "FA=x.nii.gz")
+
+        assert code == EXIT_USAGE
+        assert err.startswith("ERROR:") and flag in err and "--fitted" in err
+
+    @pytest.mark.parametrize("flag", ["--fitted-pattern", "--fitted-file"])
+    def test_an_unknown_role_is_a_usage_error_that_names_it(self, capsys, flag):
+        code, err = self._error(capsys, "--fitted", "/maps", flag, "MD=x.nii.gz")
+
+        assert code == EXIT_USAGE
+        assert err.startswith("ERROR:") and flag in err and "MD" in err
+
+    @pytest.mark.parametrize("flag", ["--fitted-pattern", "--fitted-file"])
+    @pytest.mark.parametrize("value", ["FA", "=x.nii.gz", "FA="])
+    def test_a_malformed_value_is_a_usage_error(self, capsys, flag, value):
+        code, err = self._error(capsys, "--fitted", "/maps", flag, value)
+
+        assert code == EXIT_USAGE
+        assert err.startswith("ERROR:") and flag in err and "ROLE=" in err
+
+    @pytest.mark.parametrize("flag", ["--fitted-pattern", "--fitted-file"])
+    def test_a_role_given_twice_to_one_flag_is_a_usage_error(self, capsys, flag):
+        code, err = self._error(capsys, "--fitted", "/maps", flag, "FA=a", flag, "FA=b")
+
+        assert code == EXIT_USAGE
+        assert err.startswith("ERROR:") and flag in err and "FA" in err and "more than once" in err
+
+    def test_a_role_may_be_given_to_both_flags(self):
+        args = _parse(
+            "--fitted", "/maps", "--output", "/o",
+            "--fitted-pattern", "FA=*_fa.nii.gz", "--fitted-file", "FA=/e/fa.nii.gz",
+        )  # fmt: skip
+
+        assert run_verb.validate_data_flags(args) is None
+
+    def test_a_value_may_hold_a_slash_and_an_equals_sign(self):
+        args = _parse(
+            "--fitted", "/maps", "--output", "/o", "--fitted-pattern", "warp=reg/*a=b_warp.nii.gz"
+        )
+
+        assert run_verb.validate_data_flags(args) is None
+        assert run_verb.fitted_overrides(args).patterns == {"warp": "reg/*a=b_warp.nii.gz"}
+
+
 class TestConfig:
     def test_fitted_sets_the_start_point_and_the_subject_carries_the_fitted_inputs(self, tmp_path):
         folder = make_fitted_folder(tmp_path)
         args = _parse("--fitted", str(folder), "--output", "/o", "--method", "ALPS-LAB")
 
         config = run_verb.build_config(args)
-        discovery = run_verb.resolve_fitted_inputs(args, config)
+        discovery = run_verb.resolve_fitted_inputs(args, config).discovery
         (subject,) = run_verb.resolve_subjects(args, discovery.paths)
 
         assert config.start_from == "fitted"
@@ -396,6 +462,246 @@ class TestRun:
         assert _stages_line(capsys.readouterr().out) == "stages: ROI placement, ALPS calculation"
 
 
+class TestOverrides:
+    """``--fitted-pattern`` and ``--fitted-file`` change what the run reads (issue #68)."""
+
+    def test_a_pattern_finds_a_renamed_map(self, tmp_path, toolchain):
+        folder = make_fitted_folder(tmp_path)
+        (folder / "scan7_FA.nii.gz").rename(folder / "scan7_fractional.nii.gz")
+        output = tmp_path / "out"
+
+        code = run_verb.execute(
+            _parse(
+                "--fitted",
+                str(folder),
+                "--output",
+                str(output),
+                "--fitted-pattern",
+                "FA=*_fractional.nii.gz",
+            )  # fmt: skip
+        )
+
+        assert code == EXIT_OK
+        marker = json.loads((output / SUBJECT / "alps_result.json").read_text())
+        assert marker["status"] == "completed"
+
+    def test_an_explicit_file_beats_the_one_discovery_found(self, tmp_path, toolchain):
+        folder = make_fitted_folder(tmp_path)
+        elsewhere = tmp_path / "elsewhere" / "sub-99"
+        elsewhere.mkdir(parents=True)
+        explicit = _saved(elsewhere / "dti_FA.nii.gz", np.full(GRID, 0.25))
+        output = tmp_path / "out"
+
+        code = run_verb.execute(
+            _parse(
+                "--fitted", str(folder), "--output", str(output), "--fitted-file", f"FA={explicit}"
+            )
+        )
+
+        assert code == EXIT_OK
+        # The subject is named from the FA map's folder, and the FA imported is the explicit one.
+        imported = output / "sub-99" / "sub-99_FA.nii.gz"
+        assert imported.read_bytes() == (elsewhere / "dti_FA.nii.gz").read_bytes()
+
+    def test_a_relative_explicit_path_is_made_absolute(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        args = _parse("--fitted", "maps", "--output", "/o", "--fitted-file", "FA=x/dti_FA.nii.gz")
+
+        discovery = run_verb.resolve_fitted_inputs(args, run_verb.build_config(args)).discovery
+
+        assert discovery.paths["FA"] == str(tmp_path / "x" / "dti_FA.nii.gz")
+
+    def test_scattered_inputs_run_and_are_only_read(self, tmp_path, toolchain):
+        folder = make_fitted_folder(tmp_path)
+        tensors, vectors, reg = (tmp_path / "scattered" / n for n in ("tensors", "vectors", "reg"))
+        for directory in (tensors, vectors, reg):
+            directory.mkdir(parents=True)
+        (folder / "scan7_tensor.nii.gz").rename(tensors / "t.nii.gz")
+        (folder / "scan7_V1.nii.gz").rename(vectors / "principal.nii.gz")
+        (folder / "registration" / "scan7_jhu2subject_warp_coef.nii.gz").rename(reg / "w.nii.gz")
+        (folder / "registration" / "scan7_brain_mask.nii.gz").rename(reg / "mask.nii.gz")
+        output = tmp_path / "out"
+        before = snapshot(tmp_path)
+
+        code = run_verb.execute(
+            _parse(
+                "--fitted",
+                str(folder),
+                "--output",
+                str(output),
+                "--fitted-file",
+                f"tensor={tensors / 't.nii.gz'}",
+                "--fitted-file",
+                f"V1={vectors / 'principal.nii.gz'}",
+                "--fitted-file",
+                f"warp={reg / 'w.nii.gz'}",
+                "--fitted-file",
+                f"brain_mask={reg / 'mask.nii.gz'}",
+            )  # fmt: skip
+        )
+
+        assert code == EXIT_OK
+        marker = json.loads((output / SUBJECT / "alps_result.json").read_text())
+        assert marker["status"] == "completed"
+        after = snapshot(tmp_path)
+        assert {name: digest for name, digest in after.items() if name in before} == before
+        assert all(name.startswith("out/") for name in set(after) - set(before))
+
+    def test_an_explicit_warp_settles_a_folder_holding_two(self, tmp_path, toolchain, capsys):
+        folder = make_fitted_folder(tmp_path)
+        chosen = _saved(_elsewhere(tmp_path) / "chosen_warp.nii.gz", np.full(GRID, 2.0))
+        save_image(folder / "registration" / "other_jhu2subject_warp_coef.nii.gz", np.zeros(GRID))
+        output = tmp_path / "out"
+        argv = ("--fitted", str(folder), "--output", str(output), "--fitted-file", f"warp={chosen}")
+
+        assert run_verb.execute(_parse(*argv, "--dry-run")) == EXIT_OK
+        assert "reusing existing warp" in capsys.readouterr().out
+        assert run_verb.execute(_parse(*argv)) == EXIT_OK
+
+        imported = output / SUBJECT / "registration" / f"{SUBJECT}_jhu2subject_warp_coef.nii.gz"
+        assert imported.read_bytes() == (tmp_path / "elsewhere" / "chosen_warp.nii.gz").read_bytes()
+
+    def test_two_warps_without_an_override_are_still_refused(self, tmp_path, toolchain, capsys):
+        folder = make_fitted_folder(tmp_path)
+        save_image(folder / "registration" / "other_jhu2subject_warp_coef.nii.gz", np.zeros(GRID))
+        explicit = _saved(_elsewhere(tmp_path) / "dti_FA.nii.gz", np.full(GRID, 0.5))
+        output = tmp_path / "out"
+
+        code = run_verb.execute(
+            _parse(
+                "--fitted", str(folder), "--output", str(output), "--fitted-file", f"FA={explicit}"
+            )
+        )
+
+        err = capsys.readouterr().err
+        assert code == EXIT_USAGE
+        assert "ambiguous" in err and "other_jhu2subject_warp_coef.nii.gz" in err
+        assert not output.exists()
+
+    def test_a_role_missing_under_its_own_pattern_is_refused_by_that_pattern(
+        self, tmp_path, toolchain, capsys
+    ):
+        folder = make_fitted_folder(tmp_path)
+        output = tmp_path / "out"
+
+        code = run_verb.execute(
+            _parse(
+                "--fitted",
+                str(folder),
+                "--output",
+                str(output),
+                "--fitted-pattern",
+                "tensor=*_dt.nii.gz",
+            )  # fmt: skip
+        )
+
+        assert code == EXIT_USAGE
+        assert "missing: *_dt.nii.gz" in capsys.readouterr().err
+        assert not output.exists()
+
+    @pytest.mark.parametrize("role", ["FA", "warp"])
+    def test_an_explicit_file_that_is_not_there_is_refused(self, tmp_path, toolchain, capsys, role):
+        folder = make_fitted_folder(tmp_path)
+        output = tmp_path / "out"
+
+        code = run_verb.execute(
+            _parse(
+                "--fitted",
+                str(folder),
+                "--output",
+                str(output),
+                "--fitted-file",
+                f"{role}={tmp_path / 'gone' / 'nothing.nii.gz'}",
+            )  # fmt: skip
+        )
+
+        assert code == EXIT_USAGE
+        assert "nothing.nii.gz" in capsys.readouterr().err
+        assert not output.exists()
+
+    def test_output_into_an_explicit_files_folder_is_refused_naming_it(
+        self, tmp_path, toolchain, capsys
+    ):
+        folder = make_fitted_folder(tmp_path)
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        tensor = elsewhere / "t.nii.gz"
+        (folder / "scan7_tensor.nii.gz").rename(tensor)
+        before = snapshot(tmp_path)
+
+        code = run_verb.execute(
+            _parse(
+                "--fitted",
+                str(folder),
+                "--output",
+                str(elsewhere),
+                "--fitted-file",
+                f"tensor={tensor}",
+            )  # fmt: skip
+        )
+
+        err = capsys.readouterr().err
+        assert code == EXIT_USAGE
+        assert "output directory" in err and f"into {elsewhere}," in err
+        assert snapshot(tmp_path) == before
+
+    def test_dry_run_marks_where_each_file_came_from(self, tmp_path, toolchain, capsys):
+        folder = make_fitted_folder(tmp_path)
+        (folder / "scan7_V1.nii.gz").rename(folder / "scan7_principal.nii.gz")
+        explicit = _saved(_elsewhere(tmp_path) / "dti_FA.nii.gz", np.full(GRID, 0.5))
+        output = tmp_path / "out"
+
+        code = run_verb.execute(
+            _parse(
+                "--fitted",
+                str(folder),
+                "--output",
+                str(output),
+                "--dry-run",
+                "--fitted-pattern",
+                "V1=*_principal.nii.gz",
+                "--fitted-file",
+                f"FA={explicit}",
+            )  # fmt: skip
+        )
+
+        lines = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
+        warp = folder / "registration" / "scan7_jhu2subject_warp_coef.nii.gz"
+        assert code == EXIT_OK
+        assert f"FA: {explicit} (explicit)" in lines
+        assert f"tensor: {folder / 'scan7_tensor.nii.gz'} (pattern *_tensor.nii.gz)" in lines
+        assert f"V1: {folder / 'scan7_principal.nii.gz'} (pattern *_principal.nii.gz)" in lines
+        assert f"warp: {warp} (pattern registration/*_jhu2subject_warp_coef.nii.gz)" in lines
+        assert not output.exists()
+
+    def test_dry_run_without_a_warp_lists_what_registration_reads(
+        self, tmp_path, toolchain, capsys
+    ):
+        folder = make_fitted_folder(tmp_path, warp=False)
+
+        run_verb.execute(
+            _parse("--fitted", str(folder), "--output", str(tmp_path / "out"), "--dry-run")
+        )
+
+        lines = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
+        dwi = folder / "scan7_dwi_preproc.nii.gz"
+        assert f"dwi_preproc: {dwi} (pattern *_dwi_preproc.nii.gz)" in lines
+        assert not any(line.startswith("warp:") for line in lines)
+
+    def test_a_protocol_never_carries_the_patterns_or_the_paths(self, tmp_path):
+        args = _parse(
+            "--fitted", "/maps", "--output", "/o",
+            "--fitted-pattern", "FA=*_fractional.nii.gz",
+            "--fitted-file", "tensor=/elsewhere/dt.nii.gz",
+        )  # fmt: skip
+        protocol = tmp_path / "protocol.json"
+
+        write_protocol(protocol, run_verb.build_config(args))
+
+        text = protocol.read_text()
+        assert "fractional" not in text and "/elsewhere" not in text and "/maps" not in text
+
+
 class TestWithoutAWarp:
     def test_registers_and_writes_a_results_folder(self, tmp_path, toolchain):
         folder = make_fitted_folder(tmp_path, warp=False)
@@ -510,6 +816,8 @@ class TestHelp:
         text = " ".join(capsys.readouterr().out.split())
         assert exit_info.value.code == 0
         assert "--fitted DIR" in text
+        assert "--fitted-pattern ROLE=GLOB" in text and "--fitted-file ROLE=PATH" in text
+        assert "FA, tensor, V1, L2, L3, V2, V3, warp, brain_mask, dwi_preproc" in text
         for naming in ("*_FA", "*_tensor", "*_V1", ".nii.gz", "*_jhu2subject_warp_coef"):
             assert naming in text
         assert "MRtrix component order (D11, D22, D33, D12, D13, D23)" in text

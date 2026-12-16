@@ -26,7 +26,7 @@ import signal
 import sys
 from collections.abc import Mapping
 from dataclasses import fields
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from ..processing.constants import (
     ALPS_METHODS,
@@ -36,6 +36,8 @@ from ..processing.constants import (
     START_FROM_RAW,
     AdaptiveSearchConfig,
 )
+from ..processing.fitted_maps import DEFAULT_PATTERNS
+from ..processing.fitted_maps import ROLES as FITTED_ROLES
 from ..processing.state import BatchConfig
 from .validators import (
     SEARCH_MAX,
@@ -126,6 +128,11 @@ Examples:
   %(prog)s --fitted /data/fitted/sub-01 --output /data/out --dry-run
       Check the folder and list the stages the ROI-only run would execute.
 
+  %(prog)s --fitted /data/fitted/sub-01 --output /data/out \\
+      --fitted-pattern FA='*_fractional.nii.gz' --fitted-file warp=/data/reg/sub-01_warp.nii.gz
+      An ROI-only run over maps named or kept another way: search the folder
+      for the FA map under another name, and read the warp from elsewhere.
+
 Exit codes:
   0  every subject completed        2  usage or configuration error
   1  finished with >=1 failure      3  preflight failure (missing tool)
@@ -139,6 +146,8 @@ def equivalent_command(
     config_path: str = "",
     id_depth: int = 1,
     fitted_dir: str | None = None,
+    fitted_patterns: Mapping[str, str] | None = None,
+    fitted_files: Mapping[str, str] | None = None,
 ) -> str:
     """
     The ``dti-alps run`` command line equivalent to a given set of paths.
@@ -156,7 +165,10 @@ def equivalent_command(
 
     ``fitted_dir`` is None for a run from raw DWI. Anything else is an ROI-only
     run: the command names that fitted-maps folder (a placeholder while it is
-    empty) and ``subject_paths`` is not read.
+    empty) and ``subject_paths`` is not read. Only such a run reads
+    ``fitted_patterns`` (role -> name pattern; one that is the role's default
+    is not emitted) and ``fitted_files`` (role -> a file picked by hand). Both
+    follow the folder, patterns first, each in the engine's role order.
 
     >>> equivalent_command(["/data/cohort"], "/data/out")
     'dti-alps run --subjects /data/cohort --output /data/out'
@@ -166,6 +178,13 @@ def equivalent_command(
     parts = ["dti-alps", "run"]
     if fitted_dir is not None:
         parts += ["--fitted", _quote(fitted_dir) if fitted_dir else "<FITTED_MAPS_FOLDER>"]
+        patterns, files = fitted_patterns or {}, fitted_files or {}
+        for role in FITTED_ROLES:
+            if patterns.get(role, DEFAULT_PATTERNS[role]) != DEFAULT_PATTERNS[role]:
+                parts += ["--fitted-pattern", f"{role}={_quote(patterns[role])}"]
+        for role in FITTED_ROLES:
+            if files.get(role):
+                parts += ["--fitted-file", f"{role}={_quote(files[role])}"]
     else:
         for path in subject_paths:
             parts += ["--subjects", _quote(path)]
@@ -280,6 +299,28 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             f"{', '.join(flag for flag, _ in FLAGS_INERT_WITH_FITTED)} and any "
             f"--opt outside {'/'.join(OPT_STAGES_WITH_FITTED)} are usage errors "
             "alongside it; the folder is never written to"
+        ),
+    )
+    data.add_argument(
+        "--fitted-pattern",
+        action="append",
+        metavar="ROLE=GLOB",
+        help=(
+            "With --fitted: the name pattern DIR is searched with for one role, in "
+            "place of the default; a glob relative to DIR, which may contain / "
+            "(repeatable, once per role). ROLE is one of "
+            f"{', '.join(FITTED_ROLES)}. Quote the glob so the shell leaves it alone"
+        ),
+    )
+    data.add_argument(
+        "--fitted-file",
+        action="append",
+        metavar="ROLE=PATH",
+        help=(
+            "With --fitted: the file to read for one role, wherever it is; it wins "
+            "over whatever DIR holds for that role (repeatable, once per role). "
+            "--fitted-file warp=PATH makes the run reuse that warp. The file is "
+            "only read"
         ),
     )
     data.add_argument(
@@ -632,18 +673,92 @@ def resolve_subjects(
     return subjects
 
 
-def resolve_fitted_inputs(args: argparse.Namespace, config: BatchConfig) -> "FittedDiscovery":
-    """
-    Search the ``--fitted`` folder for the subject's fitted inputs.
+class FittedOverrides(NamedTuple):
+    """What ``--fitted-pattern`` and ``--fitted-file`` change about the ``--fitted`` folder."""
 
-    Discovery uses the default name patterns, so the folder is read exactly as
-    it was when it was the run's input itself. Returns the discovery: its
-    ``paths`` are the mapping the subject carries, and it says what was missing
-    or ambiguous and so has no path there.
-    """
-    from ..processing.fitted_maps import discover_fitted_inputs
+    patterns: dict[str, str]  # role -> name pattern replacing the default
+    files: dict[str, str]  # role -> absolute path, winning over discovery
 
-    return discover_fitted_inputs(os.path.abspath(args.fitted), config.alps_method)
+
+def _role_values(flag: str, values: list[str] | None) -> dict[str, str]:
+    """
+    Parse one repeatable ``ROLE=VALUE`` flag into role -> value.
+
+    Split at the first ``=``, so a value may hold one. Raises ``ValueError``,
+    worded for the user, on a value that is not ``ROLE=VALUE``, a role that is
+    not one of the engine's, or a role given more than once.
+    """
+    parsed: dict[str, str] = {}
+    for given in values or []:
+        role, equals, value = given.partition("=")
+        if not (equals and role and value):
+            raise ValueError(f"{flag} takes ROLE=VALUE, both non-empty; got {given!r}")
+        if role not in FITTED_ROLES:
+            raise ValueError(
+                f"{flag}: unknown role {role!r}. The roles are {', '.join(FITTED_ROLES)}"
+            )
+        if role in parsed:
+            raise ValueError(f"{flag} gives the role {role} more than once")
+        parsed[role] = value
+    return parsed
+
+
+def fitted_overrides(args: argparse.Namespace) -> FittedOverrides:
+    """
+    The name patterns and explicit files given alongside ``--fitted``.
+
+    Explicit paths are made absolute. Raises ``ValueError`` with the usage
+    error when either flag is malformed; ``validate_data_flags`` reports it.
+    """
+    files = _role_values("--fitted-file", args.fitted_file)
+    return FittedOverrides(
+        patterns=_role_values("--fitted-pattern", args.fitted_pattern),
+        files={role: os.path.abspath(path) for role, path in files.items()},
+    )
+
+
+class ResolvedFittedInputs(NamedTuple):
+    """One subject's fitted inputs as the flags give them, and where each came from."""
+
+    # The ``--fitted`` folder's discovery with each ``--fitted-file`` laid over
+    # it: its ``paths`` are the mapping the subject carries, and it says what
+    # is still missing or ambiguous and so has no path there.
+    discovery: "FittedDiscovery"
+    # The roles whose path is a ``--fitted-file``; every other came from discovery.
+    explicit: frozenset[str]
+
+
+def resolve_fitted_inputs(args: argparse.Namespace, config: BatchConfig) -> ResolvedFittedInputs:
+    """
+    Find the subject's fitted inputs: the ``--fitted`` folder, as modified.
+
+    The folder is searched with the default name patterns overlaid by the
+    ``--fitted-pattern`` ones. Each ``--fitted-file`` then replaces whatever
+    the search reported for its role -- found, missing or ambiguous -- the way
+    a row picked by hand wins in the GUI. A file given for a role the ALPS
+    method does not read is dropped, as discovery never looks for one.
+
+    Reads names only: a ``--fitted-file`` that does not exist is refused by
+    ``check_fitted_run``, like any other unreadable input.
+    """
+    from dataclasses import replace
+
+    from ..processing.fitted_maps import FOUND, discover_fitted_inputs
+
+    overrides = fitted_overrides(args)
+    found = discover_fitted_inputs(
+        os.path.abspath(args.fitted), config.alps_method, overrides.patterns
+    )
+    files = tuple(
+        replace(item, status=FOUND, path=overrides.files[item.role], matches=())
+        if item.role in overrides.files
+        else item
+        for item in found.files
+    )
+    return ResolvedFittedInputs(
+        discovery=replace(found, files=files),
+        explicit=frozenset(item.role for item in files if item.role in overrides.files),
+    )
 
 
 def validate_data_flags(args: argparse.Namespace) -> str | None:
@@ -654,7 +769,22 @@ def validate_data_flags(args: argparse.Namespace) -> str | None:
         return "--fitted and --subjects/--dwi/--bvec/--bval are mutually exclusive"
     if args.subjects and any(single):
         return "--subjects and --dwi/--bvec/--bval are mutually exclusive"
-    if args.fitted:
+    if not args.fitted:
+        modifiers = [
+            flag
+            for flag, values in (
+                ("--fitted-pattern", args.fitted_pattern),
+                ("--fitted-file", args.fitted_file),
+            )
+            if values
+        ]
+        if modifiers:
+            return f"{' and '.join(modifiers)} cannot be used without --fitted DIR"
+    else:
+        try:
+            fitted_overrides(args)
+        except ValueError as err:
+            return str(err)
         given = ((flag, getattr(args, dest)) for flag, dest in FLAGS_INERT_WITH_FITTED)
         # Not truthiness: `--readout 0` is a flag that was passed.
         inert = [flag for flag, value in given if value is not None and value is not False]
@@ -814,7 +944,8 @@ def execute(args: argparse.Namespace) -> int:
             f"Pass --fitted DIR, or set start_from to {START_FROM_RAW}"
         )
 
-    discovery = resolve_fitted_inputs(args, config) if from_fitted else None
+    resolved = resolve_fitted_inputs(args, config) if from_fitted else None
+    discovery = resolved.discovery if resolved else None
     subjects = resolve_subjects(args, discovery.paths if discovery else None)
     if not subjects:
         return fail("no subjects found. Check the paths given to --subjects")
@@ -837,8 +968,10 @@ def execute(args: argparse.Namespace) -> int:
     missing = preflight(config.use_synb0, config.start_from, reuses_warp)
 
     if args.dry_run:
-        if discovery is not None:
-            table = render.format_fitted_table(subjects[0].subject_id, discovery, config.output_dir)
+        if resolved is not None:
+            table = render.format_fitted_table(
+                subjects[0].subject_id, resolved.discovery, config.output_dir, resolved.explicit
+            )
         else:
             table = render.format_subject_table(subjects, config.output_dir, args.id_depth)
         for line in table:
