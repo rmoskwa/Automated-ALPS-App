@@ -220,6 +220,10 @@ _FITTED_STATUS_BENEATH = (AMBIGUOUS, CHECK_PROBLEM)
     _FITTED_COL_STATUS,
 ) = range(8)
 _FITTED_PATTERN_WIDTH = 210
+# A name pattern's N/M match counter: amber like a to-do while some folder
+# misses the pattern, muted once every folder matches.
+_COUNTER_INCOMPLETE_COLOR = _STRIP_TODO_COLOR
+_COUNTER_COMPLETE_COLOR = _STRIP_RUNNING_COLOR
 _FITTED_STATUS_WIDTH = 150
 # One height for every row, whatever its status says.
 _FITTED_ROW_HEIGHT = 26
@@ -1493,7 +1497,8 @@ class DTIALPSApplication(QMainWindow):
             widgets.counter.setVisible(match_counter is not None)
             if match_counter is not None:
                 widgets.counter.setText(match_counter.text)
-                color = _STRIP_TODO_COLOR if match_counter.short else _STRIP_RUNNING_COLOR
+                incomplete = match_counter.incomplete
+                color = _COUNTER_INCOMPLETE_COLOR if incomplete else _COUNTER_COMPLETE_COLOR
                 widgets.counter.setStyleSheet(f"color: {color};")
             view = views.get(role)
             for widget in widgets.row:

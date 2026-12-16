@@ -1673,13 +1673,13 @@ class TestFittedMatchCounters:
         ]  # fmt: skip
         assert list(lab) == ["FA", "tensor", "V1", "warp", "brain_mask"]
 
-    def test_a_counter_is_short_when_a_folder_misses_the_pattern(self, tmp_path):
+    def test_a_counter_is_incomplete_when_a_folder_misses_the_pattern(self, tmp_path):
         (a,) = _study(tmp_path, "a")
         (b,) = _study(tmp_path, "b", suffixes=("FA", "tensor"))
 
         counters = fitted_match_counters(_list_form([a, b], alps_method="ALPS-LAB"))
 
-        assert {role: c.short for role, c in counters.items()} == {
+        assert {role: c.incomplete for role, c in counters.items()} == {
             "FA": False,
             "tensor": False,
             "V1": True,

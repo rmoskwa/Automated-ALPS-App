@@ -819,8 +819,8 @@ class MatchCounter:
         return f"{self.matched}/{self.folders}"
 
     @property
-    def short(self) -> bool:
-        """True when some folder misses the pattern: the counter is tinted amber."""
+    def incomplete(self) -> bool:
+        """True when the pattern misses in some folder: the counter needs attention."""
         return self.matched < self.folders
 
 
