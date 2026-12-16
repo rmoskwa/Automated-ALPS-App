@@ -112,6 +112,7 @@ from .form_model import (
     Readiness,
     RoiShape,
     build_batch_state,
+    changed_pattern_roles,
     clear_fitted_row,
     collect_output_config,
     compute_blockers,
@@ -374,8 +375,8 @@ class DTIALPSApplication(QMainWindow):
         # The fitted-maps folder discovery last searched: the folder field's
         # text only once it has been acted on, never mid-edit.
         self.fitted_dir_searched = ""
-        # Each role's name pattern (PRD 0030 decision 10): the one preference
-        # remembered between launches, loaded here and saved on every change.
+        # Each role's name pattern (PRD 0030 decision 10): remembered between
+        # launches, so loaded here and saved on every change.
         self._settings = open_settings()
         self.fitted_patterns: dict[str, str] = load_fitted_patterns(self._settings)
         # Output-retention checkboxes, populated in region (c-ii).
@@ -1126,16 +1127,25 @@ class DTIALPSApplication(QMainWindow):
         text = self.fitted_row_widgets[role].pattern.text()
         self._set_fitted_patterns(with_fitted_pattern(self.fitted_patterns, role, text))
 
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        """Take a name pattern still being typed, so it is remembered too."""
+        patterns = self.fitted_patterns
+        for role, widgets in self.fitted_row_widgets.items():
+            patterns = with_fitted_pattern(patterns, role, widgets.pattern.text())
+        self._set_fitted_patterns(patterns)
+        super().closeEvent(event)
+
     def _set_fitted_patterns(self, patterns: dict[str, str]) -> None:
         """
         Adopt ``patterns``, remember them, and search again for each role whose
         pattern changed.
 
-        Only those roles: a row cleared to drop its file stays empty, and one
-        picked by hand is ``form_model.merge_discovery``'s to keep. The folder
-        searched is the one discovery last searched, not a half-typed field.
+        Only those roles (``form_model.changed_pattern_roles``): every other
+        row keeps what it has, a cleared one staying empty. A row picked by
+        hand is ``form_model.merge_discovery``'s to keep. The folder searched
+        is the one discovery last searched, not a half-typed field.
         """
-        changed = [role for role in ROLES if patterns[role] != self.fitted_patterns[role]]
+        changed = changed_pattern_roles(self.fitted_patterns, patterns)
         self.fitted_patterns = patterns
         for role, widgets in self.fitted_row_widgets.items():
             if widgets.pattern.text() != patterns[role]:

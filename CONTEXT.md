@@ -314,6 +314,12 @@ The typed protocol a background worker sends to a front end. Produced in `proces
     PE, synB0 folder) never block. `fitted_row_views`, `hidden_pages` and
     `preflight_query` are the other decisions the adapter delegates. The selector
     is never persisted: the app opens on raw DWI every launch.
+    `FormState.fitted_patterns` is each role's name pattern, changed only through
+    `with_fitted_pattern` (a blanked one goes back to its default). A pattern edit
+    is `merge_discovery` narrowed to `changed_pattern_roles` (`roles=`), so every other row
+    keeps what it has. `gui/pattern_settings` keeps the patterns in `QSettings`:
+    `custom_fitted_patterns` picks what is stored (only those that differ from
+    the default) and `remembered_fitted_patterns` what a launch makes of it.
 
 ## Preflight
 

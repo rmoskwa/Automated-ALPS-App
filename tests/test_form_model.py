@@ -25,6 +25,7 @@ from dti_alps.gui.form_model import (
     Readiness,
     RoiShape,
     build_batch_state,
+    changed_pattern_roles,
     clear_fitted_row,
     compute_blockers,
     compute_readiness,
@@ -696,8 +697,15 @@ def _discovered(folder, rows=EMPTY_FITTED_ROWS) -> tuple[FittedRow, ...]:
 
 def _pattern_edited(folder, rows, role, pattern) -> tuple[FittedRow, ...]:
     """The rows after ``role``'s name pattern was edited, as the adapter merges them."""
-    discovery = discover_fitted_inputs(str(folder), "Both", {role: pattern})
-    return merge_discovery(rows, discovery, roles=(role,))
+    return _patterns_changed(
+        folder, rows, DEFAULT_PATTERNS, with_fitted_pattern(DEFAULT_PATTERNS, role, pattern)
+    )
+
+
+def _patterns_changed(folder, rows, before, after) -> tuple[FittedRow, ...]:
+    """The rows after the name patterns went from ``before`` to ``after``."""
+    discovery = discover_fitted_inputs(str(folder), "Both", after)
+    return merge_discovery(rows, discovery, roles=changed_pattern_roles(before, after))
 
 
 def _fitted_form(folder="", **overrides) -> FormState:
@@ -821,6 +829,21 @@ class TestFittedPatternEdit:
         rows = _pattern_edited(folder, _discovered(folder), "FA", "dti_FA.nii.gz")
 
         assert _row(rows, "FA") == FittedRow("FA")
+
+    def test_a_reset_searches_again_for_each_role_whose_pattern_it_changes(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
+        custom = {**DEFAULT_PATTERNS, "FA": "dti_FA.nii.gz", "V1": "dti_V1.nii.gz"}
+        rows = _patterns_changed(folder, _discovered(folder), DEFAULT_PATTERNS, custom)
+        assert _paths(rows).keys() == {"tensor", "warp"}
+        (folder / "scan7_tensor.nii.gz").unlink()
+
+        assert changed_pattern_roles(custom, DEFAULT_PATTERNS) == ("FA", "V1")
+        rows = _patterns_changed(folder, rows, custom, DEFAULT_PATTERNS)
+
+        assert _paths(rows).keys() == {"FA", "tensor", "V1", "warp"}
+
+    def test_patterns_left_as_they_were_search_for_nothing(self):
+        assert changed_pattern_roles(DEFAULT_PATTERNS, dict(DEFAULT_PATTERNS)) == ()
 
     def test_the_default_patterns_are_the_engines(self):
         assert FormState().fitted_patterns == DEFAULT_PATTERNS
@@ -1312,7 +1335,8 @@ class TestFittedRowViews:
             (
                 "",
                 "ambiguous",
-                "more than one match (other_FA.nii.gz, scan7_FA.nii.gz): pick one by hand",
+                "more than one match (other_FA.nii.gz, scan7_FA.nii.gz): "
+                "narrow the name pattern or pick one by hand",
             ),
             ("", "missing", "no *_tensor.nii.gz in the fitted-maps folder"),
         ]

@@ -1,8 +1,9 @@
 """
 The remembered name patterns of the fitted inputs (PRD 0030 decision 10).
 
-The application's one saved preference in ``QSettings``. Only name patterns are
-kept: never a path, the fitted-maps folder or the start point. Which patterns
+The only thing the application keeps in ``QSettings`` (the last-used browse
+folders are ``user_config``'s). Only name patterns are kept: never a fitted
+input's path, the fitted-maps folder or the start point. Which patterns
 are worth keeping, and what a launch makes of what was kept, are
 ``form_model``'s decisions; this module only reads and writes the store.
 """

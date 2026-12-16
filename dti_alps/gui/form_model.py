@@ -248,6 +248,16 @@ def with_fitted_pattern(patterns: Mapping[str, str], role: str, text: str) -> di
     return {**patterns, role: text.strip() or DEFAULT_PATTERNS[role]}
 
 
+def changed_pattern_roles(before: Mapping[str, str], after: Mapping[str, str]) -> tuple[str, ...]:
+    """
+    The roles whose name pattern differs between ``before`` and ``after``, in order.
+
+    These are the roles discovery searches for again (``merge_discovery``'s
+    ``roles``): one for an edit, each customised one for a reset.
+    """
+    return tuple(role for role in ROLES if before[role] != after[role])
+
+
 def custom_fitted_patterns(patterns: Mapping[str, str]) -> dict[str, str]:
     """
     The name patterns worth remembering: those that differ from their default.
@@ -550,7 +560,10 @@ def fitted_row_views(
             detail = f"optional: more than one match ({_match_names(row)}), so none is used"
         elif row.matches:
             status = AMBIGUOUS
-            detail = f"more than one match ({_match_names(row)}): pick one by hand"
+            detail = (
+                f"more than one match ({_match_names(row)}): "
+                "narrow the name pattern or pick one by hand"
+            )
         elif role == WARP:
             status, detail = CHECK_NOTE, "none chosen: registration will run"
         elif role in OPTIONAL_ROLES:
