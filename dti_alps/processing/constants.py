@@ -45,6 +45,14 @@ READOUT_TIME_RANGE = (0.001, 1.0)
 ALPS_METHODS = ["ALPS-LAB", "ALPS-PAS", "Both"]
 DEFAULT_ALPS_METHOD = "Both"
 
+# Where a run starts: the closed vocabulary ``start_from`` is drawn from. A run
+# from raw DWI executes every stage; an ROI-only run starts from a fitted-maps
+# folder and executes registration (unless a warp is reused), ROI placement and
+# ALPS calculation.
+START_FROM_RAW = "raw"
+START_FROM_FITTED = "fitted"
+START_FROM_OPTIONS = [START_FROM_RAW, START_FROM_FITTED]
+
 # ROI placement method: the closed vocabulary ``adaptive_roi_placement`` is drawn
 # from, and its default. The default lives here rather than in ``gui/config.py``
 # because all three consumers -- BatchConfig, PipelineState, and the GUI form --

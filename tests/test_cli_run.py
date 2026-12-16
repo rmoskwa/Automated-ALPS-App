@@ -58,7 +58,7 @@ def cohort(tmp_path):
 @pytest.fixture
 def tools_present(monkeypatch):
     """Preflight passes, so tests exercise the run rather than the environment."""
-    monkeypatch.setattr(run_verb, "preflight", lambda use_synb0: [])
+    monkeypatch.setattr(run_verb, "preflight", lambda *facts: [])
 
 
 # ---------------------------------------------------------------------------
@@ -617,7 +617,7 @@ class TestExitCodes:
         assert not (tmp_path / "out").exists()
 
     def test_missing_tools_are_exit_three(self, cohort, tmp_path, monkeypatch, capsys):
-        monkeypatch.setattr(run_verb, "preflight", lambda use_synb0: ["fnirt", "dwi2mask"])
+        monkeypatch.setattr(run_verb, "preflight", lambda *facts: ["fnirt", "dwi2mask"])
 
         code = run_verb.execute(
             _parse("--subjects", str(cohort), "--output", str(tmp_path / "out"))
@@ -628,7 +628,7 @@ class TestExitCodes:
         assert "fnirt" in err and "dwi2mask" in err
 
     def test_preflight_runs_before_any_data_is_touched(self, cohort, tmp_path, monkeypatch):
-        monkeypatch.setattr(run_verb, "preflight", lambda use_synb0: ["fnirt"])
+        monkeypatch.setattr(run_verb, "preflight", lambda *facts: ["fnirt"])
         output = tmp_path / "out"
 
         run_verb.execute(_parse("--subjects", str(cohort), "--output", str(output)))
@@ -666,7 +666,7 @@ class TestDryRun:
     def test_reports_preflight_and_exits_three_when_tools_are_missing(
         self, cohort, tmp_path, monkeypatch, capsys
     ):
-        monkeypatch.setattr(run_verb, "preflight", lambda use_synb0: ["fnirt"])
+        monkeypatch.setattr(run_verb, "preflight", lambda *facts: ["fnirt"])
 
         code = run_verb.execute(
             _parse("--subjects", str(cohort), "--output", str(tmp_path / "o"), "--dry-run")
@@ -799,7 +799,7 @@ class _FakePipelineRunner:
 
     fail_ids: set = set()
 
-    def __init__(self, state, progress_callback=None):
+    def __init__(self, state, progress_callback=None, runner=None):
         self.state = state
         self.cancelled = False
 
@@ -1054,6 +1054,29 @@ class TestEquivalentCommand:
         command = run_verb.equivalent_command([], "")
 
         assert "'<" not in command
+
+    def test_roi_only_run_names_the_fitted_folder_instead_of_subjects(self):
+        command = run_verb.equivalent_command([], "/out", fitted_dir="/data/fitted/sub-01")
+
+        assert command == "dti-alps run --fitted /data/fitted/sub-01 --output /out"
+
+    def test_roi_only_run_without_a_folder_shows_a_placeholder(self):
+        command = run_verb.equivalent_command(["/raw/left-in-the-list"], "/out", fitted_dir="")
+
+        assert command == "dti-alps run --fitted <FITTED_MAPS_FOLDER> --output /out"
+
+    def test_the_rendered_roi_only_command_parses_back(self):
+        import shlex
+
+        rendered = run_verb.equivalent_command(
+            [], "/my out", "/p.json", 2, fitted_dir="/data/my fitted/sub-01"
+        )
+        args = build_parser().parse_args(shlex.split(rendered)[1:])
+
+        assert args.fitted == "/data/my fitted/sub-01"
+        assert args.subjects is None
+        assert (args.output, args.id_depth, args.config) == ("/my out", 2, "/p.json")
+        assert run_verb.validate_data_flags(args) is None
 
     @pytest.mark.parametrize(
         "subjects,output,config,depth",

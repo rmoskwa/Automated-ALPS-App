@@ -7,7 +7,7 @@ batch configuration, and processing results.
 
 import os
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import results_layout
 from .constants import (
@@ -17,6 +17,7 @@ from .constants import (
     DEFAULT_ROI_METHOD,
     DEFAULT_RPE_SCHEME,
     FA_THRESHOLD,
+    START_FROM_RAW,
     AdaptiveSearchConfig,
 )
 
@@ -84,6 +85,14 @@ class OutputConfig:
         return cls(**{k: v for k, v in data.items() if hasattr(cls, k)})
 
 
+class BrainMaskSource(NamedTuple):
+    """The preprocessed DWI series ``dwi2mask`` builds the brain mask from."""
+
+    dwi: str
+    bvecs: str
+    bvals: str
+
+
 @dataclass
 class PipelineState:
     """
@@ -96,6 +105,15 @@ class PipelineState:
     bvals_path: str | None = None
     reverse_pe_path: str | None = None
     json_sidecar_path: str | None = None
+
+    # Where the run starts: "raw" (the inputs above) or "fitted" (an ROI-only
+    # run, whose input is the fitted-maps folder).
+    start_from: str = START_FROM_RAW
+    fitted_dir: str | None = None
+    # Set by an ROI-only run that must register: the preprocessed DWI and
+    # gradients in the fitted-maps folder, read in place. None means the
+    # subject's own preprocessing outputs (see brain_mask_inputs).
+    brain_mask_source: BrainMaskSource | None = None
 
     # Denoising parameters
     run_denoising: bool = True
@@ -202,6 +220,23 @@ class PipelineState:
         """Generate output file path with prefix and suffix."""
         return os.path.join(self.output_dir, f"{self.output_prefix}_{suffix}")
 
+    def brain_mask_inputs(self) -> BrainMaskSource:
+        """
+        The series registration hands to ``dwi2mask``.
+
+        The subject's own preprocessing outputs, unless ``brain_mask_source``
+        names a series to read elsewhere. Kept apart from
+        ``preprocessed_dwi_path`` because that path is an output this run may
+        delete under the retention flags; a source read in place never is.
+        """
+        if self.brain_mask_source is not None:
+            return self.brain_mask_source
+        return BrainMaskSource(
+            dwi=self.preprocessed_dwi_path or self.get_output_path("dwi_preproc.nii.gz"),
+            bvecs=self.get_output_path("bvecs_preproc"),
+            bvals=self.get_output_path("bvals_preproc"),
+        )
+
     def setup_output_paths(self) -> None:
         """Set up all intermediate output file paths."""
         self.denoised_dwi_path = self.get_output_path("dwi_denoised.nii.gz")
@@ -228,7 +263,7 @@ class PipelineState:
             reg_dir, f"{self.output_prefix}_subject2jhu_warp_coef.nii.gz"
         )
         self.inverse_warp_path = os.path.join(
-            reg_dir, f"{self.output_prefix}_jhu2subject_warp_coef.nii.gz"
+            reg_dir, results_layout.inverse_warp_name(self.output_prefix)
         )
 
 
@@ -240,6 +275,9 @@ class BatchConfig:
     These parameters are applied uniformly to all subjects unless
     auto-extraction is enabled (e.g., readout_time from JSON sidecars).
     """
+
+    # Where the run starts: "raw" DWI, or "fitted" maps (an ROI-only run)
+    start_from: str = START_FROM_RAW
 
     # Denoising parameters
     run_denoising: bool = True
@@ -283,6 +321,9 @@ class BatchConfig:
     # Output settings
     output_dir: str = ""
     output_config: OutputConfig = field(default_factory=OutputConfig)
+
+    # The fitted-maps folder of an ROI-only run. Run placement, like output_dir.
+    fitted_dir: str | None = None
 
     # Staging settings
     staging_enabled: bool = False

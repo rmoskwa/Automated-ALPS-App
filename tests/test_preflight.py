@@ -189,3 +189,49 @@ class TestPreflight:
 
         assert preflight(use_synb0=False) == ["dwifslpreproc"]
         assert preflight(use_synb0=True) == ["eddy"]
+
+
+PREPROCESSING_AND_FITTING = [
+    "dwidenoise",
+    "mrdegibbs",
+    "dwifslpreproc",
+    "dwi2tensor",
+    "tensor2metric",
+]
+
+
+class TestPreflightForAFittedStartPoint:
+    """An ROI-only run is asked only for the tools it uses."""
+
+    def test_reusing_a_warp_requires_no_mrtrix_tool(self, fake_path):
+        fake_path(*ALL_FSL)
+
+        assert preflight(start_from="fitted", reuses_warp=True) == []
+
+    def test_without_a_warp_dwi2mask_is_the_only_mrtrix_tool_required(self, fake_path):
+        fake_path(*ALL_FSL)
+
+        assert preflight(start_from="fitted", reuses_warp=False) == ["dwi2mask"]
+
+    def test_without_a_warp_no_preprocessing_or_fitting_tool_is_required(self, fake_path):
+        fake_path(*ALL_FSL, "dwi2mask")
+
+        assert preflight(start_from="fitted", reuses_warp=False) == []
+
+    @pytest.mark.parametrize("reuses_warp", [True, False])
+    @pytest.mark.parametrize("cmd", ALL_FSL)
+    def test_each_registration_and_warp_tool_is_required(self, fake_path, cmd, reuses_warp):
+        fake_path(*[c for c in ALL_FSL if c != cmd], "dwi2mask")
+
+        assert preflight(start_from="fitted", reuses_warp=reuses_warp) == [cmd]
+
+    def test_the_synb0_route_adds_nothing(self, fake_path):
+        """The route is inert in a fitted run: ``eddy`` never runs."""
+        fake_path(*ALL_FSL)
+
+        assert preflight(use_synb0=True, start_from="fitted", reuses_warp=True) == []
+
+    def test_a_raw_start_point_is_unchanged_by_the_warp_flag(self, fake_path):
+        fake_path(*ALL_FSL)
+
+        assert preflight(start_from="raw", reuses_warp=True) == ALL_MRTRIX

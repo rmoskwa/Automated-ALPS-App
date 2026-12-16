@@ -42,6 +42,22 @@ The engine has two, and neither is a client of the other.
   more than one tool: DTI fitting runs dwi2tensor and tensor2metric. Stages are named,
   never numbered, because which stages run depends on the protocol.
   _Avoid_: "stage N"; calling an input form or a results view a stage.
+- **ROI-only run** — a run that starts from a **fitted-maps folder** instead of raw
+  DWI, for a user who preprocessed and fitted elsewhere and wants only the automated
+  placement. Its stages are registration (skipped when the folder already holds a
+  warp), ROI placement and ALPS calculation; denoising, Gibbs ringing removal,
+  preprocessing and DTI fitting never run. It is still a run: same batch route, same
+  results on disk. Where a run starts is part of the protocol. One subject at a time.
+  _Avoid_: ROI-only mode ("mode" already means placement mode and synB0 mode);
+  confusing it with reanalysis, which re-places ROIs in place over an output
+  directory a run already produced.
+- **Fitted-maps folder** — the input of an ROI-only run: one subject's DTI-fitting
+  outputs, named with the pipeline's own suffixes (`_FA`, `_tensor` in MRtrix
+  component order, `_V1`, and `_L2/_L3/_V2/_V3` for ALPS-PAS), plus either a
+  `registration/` warp or the preprocessed DWI and gradients needed to make one. It
+  is read-only input: the maps are copied into the run's output directory, and the
+  folder itself is never written to. Its path is run placement, not protocol.
+  _Avoid_: preprocessed folder (preprocessing is an earlier stage than fitting).
 - **Page** — one screen of the GUI that the user navigates to. A page may configure a
   stage, but it isn't one: Data Input, synB0-DISCO, Output Setup, Batch Results,
   Results Viewing, Quality Report and the Console are pages that are not stages. Pages
@@ -60,14 +76,15 @@ The engine has two, and neither is a client of the other.
 The two unlike halves of a batch configuration. The distinction is what makes an
 analysis shareable, and it is load-bearing wherever configuration is written to disk.
 
-- **Protocol** — the portable description of *what the analysis is*: which stages run,
+- **Protocol** — the portable description of *what the analysis is*: where the run
+  starts (raw DWI or fitted maps), which stages run,
   the acquisition parameters, every per-stage tool option, the ROI shapes and ALPS
   method, the adaptive search envelope, which outputs are kept. Contains nothing
   machine-specific, so it can be published beside a methods section or handed to a
   collaborator unchanged. This is the only thing a **protocol file** carries.
   _Avoid_: config, settings, preset.
-- **Run placement** — where one invocation lands: the output directory and the staging
-  choice. Machine- and invocation-specific, and never serialized into a protocol file.
+- **Run placement** — where one invocation lands: the output directory, the staging
+  choice, and the fitted-maps folder of an ROI-only run. Machine- and invocation-specific, and never serialized into a protocol file.
   _Avoid_: output config (that name already means the retention flags).
 - **Protocol hash** — a stable digest of a protocol, stored beside a subject's results
   so a later run can tell whether it was produced under the *same* analysis.
@@ -119,12 +136,16 @@ The artifact the engine writes and the viewer/reports read. Owned by
   `AlpsTable` and writes through it.
 - **Producer/consumer pair** — an on-disk filename defined once as a template, with a
   name builder for the writers and a glob for the readers, so the written name and the
-  glob that finds it cannot drift. Two instances:
+  glob that finds it cannot drift. Three instances:
   - **ROI-mask identity** — the four canonical mask names (`ROI_NAMES`), filed as
     `{subject}_{roi_name}.nii.gz` via `roi_mask_name` / `roi_mask_glob`.
   - **Brain mask** — the `dwi2mask` native-space mask in `registration/`, filed as
     `{subject}_brain_mask.nii.gz` via `brain_mask_name` / `brain_mask_glob`. Always
     kept on disk, so the viewer can rely on it for the focused-view toggle.
+  - **Inverse warp** — the JHU-to-subject warp in `registration/`, filed as
+    `{subject}_jhu2subject_warp_coef.nii.gz` via `inverse_warp_name` /
+    `inverse_warp_glob`. Written by registration and by the fitted-maps import;
+    found by reanalysis and by fitted-maps inspection.
 
 ## The worker message stream
 
@@ -240,12 +261,12 @@ The typed protocol a background worker sends to a front end. Produced in `proces
   - **build_batch_state(form_state, subjects) -> BatchState** — the pure builder,
     mapping the ROI shapes list to geometry dicts in order (no fallback). Its `OutputConfig` assembly is also public as
     `collect_output_config(output_flags)`.
-  - **compute_readiness(form_state, subjects, missing_tools) -> Readiness** — the pure
+  - **compute_readiness(form_state, subjects, missing_tools, fitted) -> Readiness** — the pure
     Run-button decision, with each condition computed independently so the GUI can say
     *why* a run is blocked. It agrees with the pre-flight `validate_runnable` by
     construction, not by calling it. Readout validity uses `is_readout_valid`, *not*
     `resolve_readout_time` (which coerces bad input to a default).
-  - **compute_blockers(form_state, subjects) -> list[Blocker]** — the wording side of
+  - **compute_blockers(form_state, subjects, missing_tools, fitted) -> list[Blocker]** — the wording side of
     the same decision: one **Blocker** (display `text` + nav `target`) per outstanding
     requirement, in nav-flow order, empty exactly when `can_run`. The readiness strip's
     **only** phrasing home.
@@ -253,21 +274,34 @@ The typed protocol a background worker sends to a front end. Produced in `proces
       `NAV_ROI`, `NAV_OUTPUT_SETUP`) naming *where to send the user* without importing a widget;
       the adapter maps each to its page. `NAV_NONE` means no page fixes it, so the row
       is plain text, not a link.
+  - **Start point in the form** — `FormState.start_from` plus `fitted_dir_raw`. On the
+    fitted start point the subject list is `fitted_subjects(form_state)` (the one
+    folder, named by the ID-depth rule), and the subject conditions are answered by a
+    **FittedStart** the adapter passes in, like `missing_tools`: the engine's
+    fitted-maps inspection and its output-refusal answer. Each missing or ambiguous
+    file and each failed header check is its own Blocker targeting Data Input;
+    conditions of stages that will not run (readout, reverse PE, synB0 folder) never
+    block. `fitted_checklist`, `hidden_pages` and `preflight_query` are the other
+    decisions the adapter delegates. The selector is never persisted: the app opens
+    on raw DWI every launch.
 
 ## Preflight
 
-- **Preflight** — `processing/commands.preflight(use_synb0) -> list[str]`: the external
-  commands the chosen route invokes but cannot find on PATH. It lives in the **engine**
+- **Preflight** — `processing/commands.preflight(use_synb0, start_from, reuses_warp) ->
+  list[str]`: the external commands this run invokes but cannot find on PATH. It lives in the **engine**
   so both front ends ask the identical question; only the reaction differs — `run`
   prints a report and exits 3, the GUI raises a `NAV_NONE` Blocker that disables Run.
-  The route matters (synB0 drops `dwifslpreproc` and demands `eddy`). The adapter does
+  The route matters (synB0 drops `dwifslpreproc` and demands `eddy`). So does the start
+  point: an ROI-only run needs only the FSL registration and warp tools, plus
+  `dwi2mask` when the fitted-maps folder has no warp to reuse. The adapter does
   the PATH probe and passes `missing_tools` in, keeping the form model pure.
 
 ## The readiness strip (GUI adapter)
 
 - **Readiness strip** — the always-visible band under the Run/Cancel toolbar that
   turns readiness into a guided checklist. Three states: **blocked** (the Blocker rows
-  as amber to-do links), **ready** ("✓ Ready to run N subjects"), **running** (points
+  as amber to-do links), **ready** (`Readiness.ready_text`: "✓ Ready to run N subjects",
+  or "✓ Ready to run 1 subject (ROI-only)"), **running** (points
   to the Console). Never red — a blank first launch is a checklist, not an error list.
 
 ## Science terms (brief)

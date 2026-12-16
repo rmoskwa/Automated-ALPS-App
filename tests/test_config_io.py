@@ -55,6 +55,7 @@ def _all_non_default_config() -> BatchConfig:
             search_x=4, search_y=2, search_z=3, max_pair_y_offset=2, max_pair_z_offset=4
         ),
         output_config=OutputConfig(denoised_dwi=False, tensor=False, log_file=False),
+        start_from="fitted",
         # Run placement -- must NOT survive a round trip through the file.
         output_dir="/home/someone/scratch/out",
         staging_enabled=True,
@@ -119,6 +120,15 @@ class TestPlacementIsNotSerialized:
 
         for name in RUN_FIELDS:
             assert name not in document
+        assert "/home/someone" not in path.read_text()
+
+    def test_the_fitted_maps_folder_is_absent_from_the_file(self, tmp_path):
+        path = tmp_path / "protocol.json"
+        config = BatchConfig(start_from="fitted", fitted_dir="/home/someone/fitted/sub-01")
+        write_protocol(path, config)
+
+        assert json.loads(path.read_text())["start_from"] == "fitted"
+        assert "fitted_dir" not in path.read_text()
         assert "/home/someone" not in path.read_text()
 
     def test_reading_leaves_placement_at_the_base_values(self, tmp_path):
@@ -260,6 +270,13 @@ class TestRoiShapesAreValidated:
         with pytest.raises(ProtocolError, match=r"roi_shapes\[0\]"):
             self._read(tmp_path, [entry])
 
+    def test_unknown_start_point_is_rejected(self, tmp_path):
+        path = tmp_path / "protocol.json"
+        path.write_text(json.dumps({"start_from": "preprocessed"}))
+
+        with pytest.raises(ProtocolError, match="start_from"):
+            read_protocol(path)
+
     def test_roi_shapes_must_be_a_list(self, tmp_path):
         with pytest.raises(ProtocolError, match="roi_shapes"):
             self._read(tmp_path, {"type": "sphere", "radius": 2.5})
@@ -343,6 +360,17 @@ class TestProtocolHash:
         after.fa_threshold = 0.36
 
         assert protocol_hash(before) != protocol_hash(after)
+
+    def test_where_the_run_starts_changes_the_hash(self):
+        assert protocol_hash(BatchConfig(start_from="raw")) != protocol_hash(
+            BatchConfig(start_from="fitted")
+        )
+
+    def test_the_fitted_maps_folder_does_not_affect_the_hash(self):
+        here = BatchConfig(start_from="fitted", fitted_dir="/data/here/sub-01")
+        there = BatchConfig(start_from="fitted", fitted_dir="/mnt/there/sub-01")
+
+        assert protocol_hash(here) == protocol_hash(there)
 
     def test_hash_survives_the_file_round_trip(self, tmp_path):
         path = tmp_path / "protocol.json"

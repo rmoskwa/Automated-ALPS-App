@@ -4,6 +4,8 @@ MRtrix3 command builders for DTI-ALPS pipeline.
 
 from typing import TYPE_CHECKING
 
+from .constants import START_FROM_FITTED, START_FROM_RAW
+
 if TYPE_CHECKING:
     from .pipeline import PipelineState
 
@@ -370,6 +372,10 @@ _MRTRIX_COMMANDS = [
 # dwifslpreproc is never invoked -- `eddy` is called directly instead.
 _MRTRIX_ONLY_STANDARD = {"dwifslpreproc"}
 
+# The one MRtrix3 command an ROI-only run issues, and only when it registers:
+# the brain mask is built from the preprocessed DWI read in place.
+_MRTRIX_FITTED_REGISTRATION = ["dwi2mask"]
+
 # FSL commands this codebase invokes directly: registration (FLIRT/FNIRT/INVWARP/
 # APPLYWARP) and the FA masking step. `eddy`/`topup`/`applytopup` are *not* here
 # on the standard route -- dwifslpreproc calls those itself, and requiring them
@@ -499,7 +505,9 @@ def check_fsl_available(use_synb0: bool = False) -> tuple[bool, list[str]]:
     return (len(missing) == 0, missing)
 
 
-def preflight(use_synb0: bool = False) -> list[str]:
+def preflight(
+    use_synb0: bool = False, start_from: str = START_FROM_RAW, reuses_warp: bool = False
+) -> list[str]:
     """
     Return the external commands this run needs but cannot find, in report order.
 
@@ -508,8 +516,23 @@ def preflight(use_synb0: bool = False) -> list[str]:
     Both consume the list; only the phrasing differs (the CLI prints a report and
     exits 3, the GUI raises a readiness-strip row).
 
-    Empty means every command the ``use_synb0`` route invokes resolves on PATH.
+    What is required follows the start point. A run from raw DWI needs every
+    command the ``use_synb0`` route invokes. An ROI-only run (``start_from``
+    fitted) needs the FSL registration and warp tools, plus ``dwi2mask`` only
+    when it must register because the fitted-maps folder brings no warp
+    (``reuses_warp`` false); it never needs a preprocessing or fitting tool,
+    and ``use_synb0`` is inert. ``reuses_warp`` is ignored for a raw start.
+
+    Empty means every required command resolves on PATH.
     """
+    if start_from == START_FROM_FITTED:
+        import shutil
+
+        mrtrix = [] if reuses_warp else _MRTRIX_FITTED_REGISTRATION
+        missing_mrtrix = [cmd for cmd in mrtrix if shutil.which(cmd) is None]
+        _, missing_fsl = check_fsl_available(use_synb0=False)
+        return missing_mrtrix + missing_fsl
+
     _, missing_mrtrix = check_mrtrix3_available(use_synb0)
     _, missing_fsl = check_fsl_available(use_synb0)
     return missing_mrtrix + missing_fsl

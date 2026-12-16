@@ -2,10 +2,11 @@
 The protocol file: a portable, shareable serialization of *what the analysis is*.
 
 ``BatchConfig`` currently mixes two unlike things. **Protocol** is what the
-analysis is -- which stages run, the acquisition parameters, the eight per-stage
-tool-option dicts, the ROI geometry, the ALPS method, which outputs to keep. It
-is portable, shareable, citable. **Run placement** is where this particular
-invocation lands -- ``output_dir``, staging -- and is machine-specific.
+analysis is -- where the run starts, which stages run, the acquisition
+parameters, the eight per-stage tool-option dicts, the ROI geometry, the ALPS
+method, which outputs to keep. It is portable, shareable, citable. **Run placement** is where this particular
+invocation lands -- ``output_dir``, staging, the fitted-maps folder of an
+ROI-only run -- and is machine-specific.
 
 This module serializes the first set only. That is what lets a
 ``study-protocol.json`` be attached to a methods section or handed to a
@@ -43,7 +44,7 @@ from dataclasses import fields, is_dataclass
 from pathlib import Path
 from typing import Any
 
-from .constants import ROI_SHAPE_SIZES, AdaptiveSearchConfig
+from .constants import ROI_SHAPE_SIZES, START_FROM_OPTIONS, AdaptiveSearchConfig
 from .state import BatchConfig, OutputConfig
 
 # The schema version written into every protocol file. Bumped only for a change
@@ -88,11 +89,12 @@ PROTOCOL_FIELDS = frozenset(
         "adaptive_roi_placement",
         "adaptive_search",
         "output_config",
+        "start_from",
     }
 )
 
 #: Where *this invocation* lands. Omitted on write, ignored on read.
-RUN_FIELDS = frozenset({"output_dir", "staging_enabled", "staging_dir"})
+RUN_FIELDS = frozenset({"output_dir", "staging_enabled", "staging_dir", "fitted_dir"})
 
 # The nested dataclasses a reader must rebuild explicitly: `asdict` flattens them
 # to plain dicts on the way out, and `BatchConfig(**data)` would otherwise leave
@@ -181,7 +183,8 @@ def read_protocol(path: str | Path, base: BatchConfig | None = None) -> BatchCon
     ProtocolError
         The file is not readable JSON, is not an object, carries a key that
         is neither a protocol field nor the version marker, or lists an ROI
-        shape of an unknown kind or out-of-range size. Run-placement keys
+        shape of an unknown kind or out-of-range size, or names an unknown
+        start point. Run-placement keys
         get their own message, because finding one means the file was
         hand-edited or produced by something other than this writer.
     """
@@ -205,8 +208,8 @@ def read_protocol(path: str | Path, base: BatchConfig | None = None) -> BatchCon
             raise ProtocolError(
                 f"Protocol file {path} carries run-placement key(s) "
                 f"{', '.join(placement)}. A protocol describes the analysis, not "
-                "where it runs -- pass --output (and --staging-dir) on the "
-                "command line instead."
+                "where it runs -- pass --output (and --staging-dir or --fitted) "
+                "on the command line instead."
             )
         raise ProtocolError(
             f"Protocol file {path} carries unknown key(s): {', '.join(sorted(unknown))}"
@@ -221,6 +224,11 @@ def read_protocol(path: str | Path, base: BatchConfig | None = None) -> BatchCon
             value = _rebuild(nested, value, key, path)
         elif key == "roi_shapes":
             value = _roi_shapes(value, path)
+        elif key == "start_from" and value not in START_FROM_OPTIONS:
+            raise ProtocolError(
+                f"Protocol file {path}: 'start_from' must be one of "
+                f"{', '.join(START_FROM_OPTIONS)}, got {json.dumps(value)}"
+            )
         values[key] = value
 
     return BatchConfig(**values)

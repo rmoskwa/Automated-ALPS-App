@@ -11,7 +11,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from . import results_layout
-from .constants import DEFAULT_READOUT_TIME
+from .constants import DEFAULT_READOUT_TIME, START_FROM_FITTED
 from .messages import (
     BatchComplete,
     BatchStart,
@@ -24,6 +24,7 @@ from .state import BatchState, PipelineState, SubjectResult
 
 if TYPE_CHECKING:
     from .discovery import SubjectFiles
+    from .tool_runner import ToolRunner
 
 
 class BatchRunner:
@@ -38,6 +39,7 @@ class BatchRunner:
         self,
         batch_state: BatchState,
         progress_callback: Callable[[WorkerMessage], None] | None = None,
+        runner: "ToolRunner | None" = None,
     ):
         """
         Initialize the batch runner.
@@ -48,9 +50,13 @@ class BatchRunner:
             Batch configuration and subject list
         progress_callback : callable, optional
             Callback receiving a single ``WorkerMessage`` per progress event
+        runner : ToolRunner, optional
+            Seam for external command execution, handed to each subject's
+            pipeline. ``None`` leaves the pipeline its subprocess-backed default.
         """
         self.batch_state = batch_state
         self.progress_callback = progress_callback or (lambda m: None)
+        self.runner = runner
         self.cancelled = False
 
     def _notify(self, message: WorkerMessage) -> None:
@@ -78,14 +84,18 @@ class BatchRunner:
         )
 
         batch_config = self.batch_state.config
+        from_fitted = batch_config.start_from == START_FROM_FITTED
 
         # Parse JSON sidecar if available
         json_data = {}
         if subject_files.json_sidecar_path:
             json_data = parse_json_sidecar(subject_files.json_sidecar_path)
 
-        # Determine readout time: from config, or auto-extract from JSON/NIfTI
+        # Determine readout time: from config, or auto-extract from JSON/NIfTI.
+        # An ROI-only run has no DWI to read one from, and no stage that uses it.
         readout_time = batch_config.readout_time
+        if readout_time is None and from_fitted:
+            readout_time = DEFAULT_READOUT_TIME
         if readout_time is None:
             readout_time = extract_readout_time(json_data, subject_files.dwi_path)
 
@@ -118,6 +128,9 @@ class BatchRunner:
             bvals_path=subject_files.bval_path,
             json_sidecar_path=subject_files.json_sidecar_path,
             reverse_pe_path=subject_files.reverse_pe_path,
+            # Where the run starts
+            start_from=batch_config.start_from,
+            fitted_dir=batch_config.fitted_dir,
             # Denoising parameters
             run_denoising=batch_config.run_denoising,
             dwidenoise_options=dict(batch_config.dwidenoise_options),
@@ -173,6 +186,12 @@ class BatchRunner:
             image. Also checked before any data is touched: ``dwifslpreproc``
             would reject the run, but only after the earlier stages had run.
 
+        FittedMapsError
+            If an ROI-only run cannot start: its fitted-maps folder is
+            incomplete or ambiguous, its output directory would put results
+            into that folder, or it was given other than one subject. Also
+            checked before anything is written.
+
         Returns
         -------
         bool
@@ -180,11 +199,19 @@ class BatchRunner:
         """
         # Import here to avoid circular imports
         from .discovery import check_reverse_pe_available, check_unique_subject_ids
+        from .fitted_maps import FittedMapsError, check_fitted_run
         from .pipeline import PipelineRunner
 
         check_unique_subject_ids(self.batch_state.subjects)
         config = self.batch_state.config
-        check_reverse_pe_available(self.batch_state.subjects, config.rpe_scheme, config.use_synb0)
+        if config.start_from == START_FROM_FITTED:
+            if self.batch_state.total_subjects != 1:
+                raise FittedMapsError("An ROI-only run processes exactly one subject.")
+            check_fitted_run(config, self.batch_state.subjects[0].subject_id)
+        else:
+            check_reverse_pe_available(
+                self.batch_state.subjects, config.rpe_scheme, config.use_synb0
+            )
 
         total = self.batch_state.total_subjects
         self._notify(BatchStart(total))
@@ -259,7 +286,9 @@ class BatchRunner:
                     pass  # Will be caught by runner
 
             # Create and run single-subject pipeline
-            runner = pipeline_runner_class(state, progress_callback=subject_progress)
+            runner = pipeline_runner_class(
+                state, progress_callback=subject_progress, runner=self.runner
+            )
 
             # Link cancellation
             if self.cancelled:
