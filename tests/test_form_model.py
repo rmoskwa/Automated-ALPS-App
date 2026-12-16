@@ -1075,16 +1075,14 @@ class TestFittedStartPointReadiness:
     def test_nothing_chosen_yet_is_one_blocker(self):
         form = _fitted_form()
 
-        assert _fitted_blockers(form) == _data_input("No fitted inputs chosen")
+        assert _fitted_blockers(form) == _data_input("Missing fitted inputs")
         assert _fitted_readiness(form).can_run is False
         assert _fitted_readiness(form).has_subjects is False
 
-    def test_each_missing_role_is_its_own_blocker(self, tmp_path):
+    def test_missing_roles_share_one_blocker(self, tmp_path):
         form = _fitted_form(make_folder(tmp_path, suffixes=("V1",)), alps_method="ALPS-LAB")
 
-        assert _fitted_blockers(form) == _data_input(
-            "FA map: no file chosen", "Tensor: no file chosen"
-        )
+        assert _fitted_blockers(form) == _data_input("Missing fitted inputs")
         assert _fitted_readiness(form).can_run is False
 
     def test_an_ambiguous_role_is_a_blocker_listing_its_matches(self, tmp_path):
@@ -1110,7 +1108,7 @@ class TestFittedStartPointReadiness:
         assert _fitted_blockers(_fitted_form(folder, alps_method="ALPS-LAB")) == []
         for method in ("ALPS-PAS", "Both"):
             assert _fitted_blockers(_fitted_form(folder, alps_method=method)) == _data_input(
-                *(f"{suffix} map: no file chosen" for suffix in PAS_SUFFIXES)
+                "Missing fitted inputs"
             )
 
     def test_each_failed_header_check_is_a_named_blocker(self, tmp_path):
@@ -1128,12 +1126,9 @@ class TestFittedStartPointReadiness:
 
     def test_without_a_warp_the_registration_inputs_are_required(self, tmp_path):
         folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES, warp=False, dwi=())
-        note = "no file chosen (needed to register: there is no warp to reuse)"
 
         assert _fitted_blockers(_fitted_form(folder, alps_method="ALPS-LAB")) == _data_input(
-            f"Preprocessed DWI: {note}",
-            f"Preprocessed bvecs: {note}",
-            f"Preprocessed bvals: {note}",
+            "Missing fitted inputs"
         )
 
     def test_without_a_warp_rows_with_the_registration_inputs_are_ready(self, tmp_path):
@@ -1237,7 +1232,7 @@ class TestFittedStartPointReadiness:
         form = _fitted_form()
 
         assert compute_readiness(form, [_valid_subject()]).can_run is False
-        assert compute_blockers(form, [_valid_subject()]) == _data_input("No fitted inputs chosen")
+        assert compute_blockers(form, [_valid_subject()]) == _data_input("Missing fitted inputs")
 
     def test_blockers_empty_iff_can_run_and_iff_the_pre_flight_validator_passes(self, tmp_path):
         """The strip, the Run button and the check made on Run cannot disagree."""

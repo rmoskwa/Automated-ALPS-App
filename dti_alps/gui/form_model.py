@@ -782,32 +782,28 @@ def compute_readiness(
 
 def _fitted_input_blockers(form_state: FormState, fitted: FittedStart) -> list[Blocker]:
     """
-    One Data Input row per fitted-input role, or header, that holds the run up.
+    The Data Input rows of the fitted inputs that hold the run up.
 
-    A required role with no file, or any role but the brain mask whose name
-    pattern matched more than one (a warp is never guessed at, and never
-    assumed absent while there are two). Before anything is chosen at all the
-    rows collapse to one, like "No subjects added".
+    Every required role with no file collapses to the one row "Missing fitted
+    inputs", like "No subjects added": the table on the page says which. Named
+    on their own are any role but the brain mask whose name pattern matched
+    more than one (a warp is never guessed at, and never assumed absent while
+    there are two), and each failed header check.
     """
     rows = [_fitted_row(form_state, role) for role in read_fitted_roles(form_state)]
-    if not form_state.fitted_dir_raw and not any(row.path or row.matches for row in rows):
-        return [Blocker("No fitted inputs chosen", NAV_DATA_INPUT)]
-
-    no_warp = not _fitted_row(form_state, WARP).path
     blockers: list[Blocker] = []
+    missing = False
     for row in rows:
-        label = ROLE_LABELS[row.role]
         if row.path:
             continue
         if row.matches and row.role != BRAIN_MASK:
+            label = ROLE_LABELS[row.role]
             text = f"{label}: more than one match ({_match_names(row)}); pick one by hand"
-        elif row.role in OPTIONAL_ROLES:
-            continue
-        elif no_warp and row.role not in map_roles(form_state.alps_method):
-            text = f"{label}: no file chosen (needed to register: there is no warp to reuse)"
-        else:
-            text = f"{label}: no file chosen"
-        blockers.append(Blocker(text, NAV_DATA_INPUT))
+            blockers.append(Blocker(text, NAV_DATA_INPUT))
+        elif row.role not in OPTIONAL_ROLES:
+            missing = True
+    if missing:
+        blockers.insert(0, Blocker("Missing fitted inputs", NAV_DATA_INPUT))
     blockers += [Blocker(p.message, NAV_DATA_INPUT) for p in fitted.inspection.header_problems]
     return blockers
 
