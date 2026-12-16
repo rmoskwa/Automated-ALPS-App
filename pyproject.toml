@@ -118,10 +118,6 @@ known-first-party = ["dti_alps"]
 # fire-and-forget, cross-platform, no toolchain dependency -- deliberately
 # outside the seam.
 "dti_alps/gui/app.py" = ["TID251"]
-# Real-binary integration smoke tests: they shell out to
-# actual MRtrix3/FSL on a machine that has them.
-"tests/test_pipeline.py" = ["TID251"]
-"tests/test_registration.py" = ["TID251"]
 # Engine import-guard: spawns a fresh Python interpreter to get a
 # clean sys.modules, not a toolchain command -- legitimately outside the seam.
 "tests/test_engine_independence.py" = ["TID251"]

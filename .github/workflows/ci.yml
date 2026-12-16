@@ -40,14 +40,10 @@ jobs:
           cache: pip
       - name: Install package with dev + gui extras
         run: pip install -e ".[dev,gui]"
-      # test_pipeline.py and test_registration.py are real-binary integration
-      # smoke tests that shell out to MRtrix3/FSL (see pyproject per-file-ignores).
-      # Those toolchains aren't on the runner, so they're excluded here.
+      # The real-tool regression checks carry the `integration` marker, which
+      # plain pytest deselects: see the golden-run job and smoke-run.yml.
       - name: Run tests
-        run: |
-          pytest tests/ \
-            --ignore=tests/test_pipeline.py \
-            --ignore=tests/test_registration.py
+        run: pytest tests/
 
   # The golden run (PRD 0029): an ROI-only run over the reference subject with
   # the real FSL, compared against the committed golden. Blocks merge. It also
