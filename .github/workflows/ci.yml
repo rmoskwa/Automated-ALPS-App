@@ -55,11 +55,20 @@ jobs:
         shell: bash -el {0} # a login shell, so the micromamba environment is active
     env:
       DTI_ALPS_TEST_DATA: ${{ github.workspace }}/.test-data
+      # Activation does not set it either, and FSL's tools refuse to run without it.
+      FSLOUTPUTTYPE: NIFTI_GZ
     steps:
       - uses: actions/checkout@v7
         with:
           # The JHU ROI templates applywarp reads are tracked in git-LFS.
           lfs: true
+      # The pinned file also lists what only the smoke run needs. This job
+      # installs the part above that line: fewer packages to ask FSL's channel for.
+      - name: Take the golden run's part of the tool environment
+        shell: bash
+        run: |
+          grep -q '^  # Smoke run only$' tests/tool-environment.yml
+          sed '/^  # Smoke run only$/,$d' tests/tool-environment.yml > "$RUNNER_TEMP/golden-environment.yml"
       # FSL is installed here at run time, from the pinned file, and cached.
       # The file pins the Python version too.
       - uses: mamba-org/setup-micromamba@v2
@@ -67,7 +76,7 @@ jobs:
         # down, fail soon instead of retrying for the length of the job.
         timeout-minutes: 8
         with:
-          environment-file: tests/tool-environment.yml
+          environment-file: ${{ runner.temp }}/golden-environment.yml
           cache-environment: true
           # FSL's channel resets connections under parallel downloads: fetch one
           # package at a time, with a few retries. Only an uncached build asks it.

@@ -1,0 +1,77 @@
+name: Smoke run
+
+# The smoke run (PRD 0029): a run from raw DWI on a small reference subject with
+# the real MRtrix3 and FSL, checked for sane outputs. It informs and does not
+# block: it is not a required check, and a red run is worth reading. No schedule.
+# It also runs when such a change reaches main, whose caches are the ones a new
+# pull request can read.
+
+on:
+  pull_request:
+    branches: [main]
+    paths: &smoke-paths
+      - "dti_alps/processing/**"
+      - "dti_alps/cli/**"
+      - "dti_alps/templates/**"
+      - "tests/test_smoke_run.py"
+      - "tests/golden_run.py"
+      - "tests/tool-environment.yml"
+      - "tests/reference_data/__init__.py"
+      - ".github/workflows/smoke-run.yml"
+  push:
+    branches: [main]
+    paths: *smoke-paths
+  workflow_dispatch:
+
+concurrency:
+  group: smoke-run-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke-run:
+    runs-on: ubuntu-latest
+    # The ceiling, tool install included. If it is hit, make the data coarser
+    # (tests/reference_data/derive_ds008695.py) before anything else.
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash -el {0} # a login shell, so the micromamba environment is active
+    env:
+      DTI_ALPS_TEST_DATA: ${{ github.workspace }}/.test-data
+      # Activation does not set it either, and FSL's tools refuse to run without it.
+      FSLOUTPUTTYPE: NIFTI_GZ
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The JHU ROI templates applywarp reads are tracked in git-LFS.
+          lfs: true
+      # MRtrix3 and FSL are installed here at run time, from the pinned file,
+      # and cached. So is the JHU FA template, in FSL's atlas package; it is
+      # never committed. The file pins the Python version too.
+      - uses: mamba-org/setup-micromamba@v2
+        # An uncached build takes a few minutes; when FSL's channel is down,
+        # fail soon instead of retrying for the length of the job.
+        timeout-minutes: 8
+        with:
+          environment-file: tests/tool-environment.yml
+          cache-environment: true
+          # FSL's channel resets connections under parallel downloads: fetch one
+          # package at a time, with a few retries. Only an uncached build asks it.
+          condarc: |
+            download_threads: 1
+            remote_max_retries: 5
+            remote_backoff_factor: 2
+            remote_connect_timeout_secs: 20
+            remote_read_timeout_secs: 60
+      - name: Cache reference data
+        uses: actions/cache@v4
+        with:
+          path: .test-data
+          key: smoke-test-data-${{ hashFiles('tests/reference_data/__init__.py') }}
+      - name: Install package with dev extras
+        run: pip install -e ".[dev]"
+      # Activation does not set FSLDIR, and the engine finds FSL through it.
+      - name: Point FSLDIR at the environment
+        run: echo "FSLDIR=$CONDA_PREFIX" >> "$GITHUB_ENV"
+      - name: Smoke run
+        run: pytest -m integration tests/test_smoke_run.py

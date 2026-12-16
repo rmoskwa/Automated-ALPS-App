@@ -4,20 +4,29 @@
 #
 #   micromamba create -n dti-alps-tools -f tests/tool-environment.yml
 #   micromamba activate dti-alps-tools
-#   export FSLDIR=$CONDA_PREFIX             # activation does not set it
+#   export FSLDIR=$CONDA_PREFIX             # activation sets neither of these
+#   export FSLOUTPUTTYPE=NIFTI_GZ
 #   pip install -e ".[dev]"
 #   pytest -m integration tests/test_golden_run.py --update-goldens
+#
+# The same environment runs the smoke run: pytest -m integration tests/test_smoke_run.py
 #
 # FSL is installed at run time from its own channel under its own licence
 # (non-commercial use) and is never bundled into an artifact.
 #
-# What is here is what an ROI-only run needs: applywarp (fsl-fugue) executes;
-# flirt, fnirt and invwarp (fsl-fnirt) and fslmaths (fsl-avwutils) are what
-# preflight asks for. The four libraries are pinned because they do applywarp's
-# arithmetic.
+# First comes what an ROI-only run needs, and all the golden run's job installs:
+# applywarp (fsl-fugue) executes; flirt, fnirt and invwarp (fsl-fnirt) and
+# fslmaths (fsl-avwutils) are what preflight asks for. The four libraries are
+# pinned because they do applywarp's arithmetic.
+#
+# Below the "Smoke run only" line is what a run from raw DWI adds: MRtrix3,
+# topup and eddy for dwifslpreproc, and FSL's atlas package, which holds the JHU
+# FA template registration reads. The golden run's job cuts the file at that
+# line, so the line's wording is part of ci.yml.
 name: dti-alps-tools
 channels:
   - https://fsl.fmrib.ox.ac.uk/fsldownloads/fslconda/public/
+  - mrtrix3
   - conda-forge
 dependencies:
   - python=3.12
@@ -30,3 +39,8 @@ dependencies:
   - fsl-basisfield=2203.1
   - fsl-newimage=2203.12
   - fsl-miscmaths=2203.2
+  # Smoke run only
+  - mrtrix3=3.0.8
+  - fsl-topup=2203.5
+  - fsl-eddy=2401.2
+  - fsl-data_atlases=2103.0

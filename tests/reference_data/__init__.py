@@ -51,6 +51,14 @@ THP0001_FITTED_MAPS = Asset(
     sha256="d34f0d669391106ea86b6951a6ca01a34cb2888d8c8b6cc31ca07f4e500c630e",
 )
 
+# The smoke run's reference subject: sub-01, ses-01 of OpenNeuro ds008695, as
+# the small raw subject folder derive_ds008695.py writes.
+DS008695_SMOKE_SUBJECT = Asset(
+    name="ds008695-smoke-subject.tar.gz",
+    tag="test-data-v1",
+    sha256="e8a3b49478b78f22cfbc6ae54140c155d5c8fb1f968dd3192ef9165946e544fe",
+)
+
 
 def cache_root() -> Path:
     """The directory assets are cached in."""
