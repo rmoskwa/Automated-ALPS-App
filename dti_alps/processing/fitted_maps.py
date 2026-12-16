@@ -97,6 +97,8 @@ _ORDER_CHECK_MAGNITUDE_FACTOR = 4.0
 _AFFINE_TOLERANCE = 1e-3
 _TRANSFORMED_GLOB = "{prefix}_*_transformed.nii.gz"
 _GZIP_MAGIC = b"\x1f\x8b"
+# zlib's own default, not Python's 9: far quicker on a large warp, little bigger.
+_GZIP_LEVEL = 6
 
 
 class FittedMapsError(Exception):
@@ -571,7 +573,12 @@ def _copy_gzipped(source: str, destination: str) -> None:
     with open(source, "rb") as src:
         compressed = src.read(len(_GZIP_MAGIC)) == _GZIP_MAGIC
         src.seek(0)
-        with open(destination, "wb") if compressed else gzip.open(destination, "wb") as dst:
+        opened = (
+            open(destination, "wb")
+            if compressed
+            else gzip.open(destination, "wb", compresslevel=_GZIP_LEVEL)
+        )
+        with opened as dst:
             shutil.copyfileobj(src, dst)
 
 
