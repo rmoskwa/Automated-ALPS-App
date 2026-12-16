@@ -1383,8 +1383,10 @@ class TestFittedFolderList:
 
         assert (add.paths, add.refusal) == ((b,), "")
 
-    def test_several_folders_are_removed_at_once(self):
-        assert remove_fitted_folders(("a", "b", "c", "d"), [2, 0]) == ("b", "d")
+    def test_several_folders_are_removed_at_once(self, tmp_path):
+        a, b, c, d = _list_form(_study(tmp_path, "a", "b", "c", "d")).fitted_folders
+
+        assert remove_fitted_folders((a, b, c, d), [2, 0]) == (b, d)
 
     def test_a_second_folder_is_refused_while_a_row_is_picked_by_hand(self, tmp_path):
         a, b = _study(tmp_path, "a", "b")

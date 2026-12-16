@@ -321,9 +321,11 @@ def rows_for_folders(
     return merge_discovery(rows, folders[0].discovery if folders else None, roles)
 
 
-def remove_fitted_folders(folders: Sequence, rows: Collection[int]) -> tuple:
-    """``folders`` without the ones at the list positions ``rows``."""
-    return tuple(folder for row, folder in enumerate(folders) if row not in rows)
+def remove_fitted_folders(
+    folders: Sequence[FittedFolder], positions: Collection[int]
+) -> tuple[FittedFolder, ...]:
+    """``folders`` without the ones at the list ``positions``."""
+    return tuple(folder for at, folder in enumerate(folders) if at not in positions)
 
 
 @dataclass(frozen=True)

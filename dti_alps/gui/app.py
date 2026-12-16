@@ -62,7 +62,9 @@ from PySide6.QtWidgets import (
 from ..processing.discovery import (
     DEFAULT_ID_DEPTH,
     SubjectFiles,
+    SubjectIdCollisionError,
     assign_subject_ids,
+    check_unique_subject_ids,
     discover_with_subdir_fallback,
     new_unique_runs,
 )
@@ -1352,7 +1354,10 @@ class DTIALPSApplication(QMainWindow):
             return
         if not add.paths:
             return
-        self.fitted_folders += self._check_fitted_folders(add.paths)
+        # Every folder, not only the new ones: a list that grows to two starts
+        # reading the first folder's own check, which must not be an old one.
+        listed = [folder.path for folder in self.fitted_folders]
+        self.fitted_folders = self._check_fitted_folders([*listed, *add.paths])
         self.fitted_rows = rows_for_folders(self.fitted_rows, self.fitted_folders)
         self._log(f"Added {len(add.paths)} fitted-maps folder(s) from {path}")
         self._update_run_button_state()
@@ -1360,10 +1365,10 @@ class DTIALPSApplication(QMainWindow):
     def _remove_selected_fitted_folders(self) -> None:
         """Take the selected folders off the list."""
         tree = self.fitted_folders_tree
-        rows = {tree.indexOfTopLevelItem(item) for item in tree.selectedItems()}
-        if not rows:
+        positions = {tree.indexOfTopLevelItem(item) for item in tree.selectedItems()}
+        if not positions:
             return
-        self.fitted_folders = remove_fitted_folders(self.fitted_folders, rows)
+        self.fitted_folders = remove_fitted_folders(self.fitted_folders, positions)
         self.fitted_rows = rows_for_folders(self.fitted_rows, self.fitted_folders)
         tree.clearSelection()
         self._update_run_button_state()
@@ -3104,11 +3109,12 @@ class DTIALPSApplication(QMainWindow):
             if unmet:
                 QMessageBox.critical(self, "Validation Error", "\n".join(unmet))
                 return
-            # The same refusal the batch route and the CLI make, here so it is a
+            # The same refusals the batch route and the CLI make, here so it is a
             # dialog before anything starts rather than a failed worker.
             try:
+                check_unique_subject_ids(subjects)
                 check_fitted_subjects(batch_state.config, subjects)
-            except FittedMapsError as e:
+            except (SubjectIdCollisionError, FittedMapsError) as e:
                 QMessageBox.critical(self, "Validation Error", str(e))
                 self._update_run_button_state()
                 return
