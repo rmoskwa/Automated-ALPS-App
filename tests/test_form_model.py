@@ -1033,6 +1033,12 @@ class TestFittedStartPointBuild:
         assert state.subjects == [subject]
         assert not hasattr(state.config, "fitted_inputs")
 
+    def test_the_tensor_order_is_protocol(self):
+        assert build_batch_state(_fitted_form(), []).config.tensor_order == "mrtrix"
+        form = _fitted_form(tensor_order="fsl")
+
+        assert build_batch_state(form, []).config.tensor_order == "fsl"
+
     def test_staging_is_off_in_a_fitted_run(self):
         """The staging controls are hidden; a value left in them is not applied."""
         form = _fitted_form(staging_enabled=True, staging_dir_raw="/fast")

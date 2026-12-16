@@ -34,6 +34,10 @@ from ..processing.constants import (
     ROI_METHOD_OPTIONS,
     START_FROM_FITTED,
     START_FROM_RAW,
+    TENSOR_COMPONENTS,
+    TENSOR_ORDER_FSL,
+    TENSOR_ORDER_MRTRIX,
+    TENSOR_ORDERS,
     AdaptiveSearchConfig,
 )
 from ..processing.fitted_maps import DEFAULT_PATTERNS
@@ -132,6 +136,11 @@ Examples:
       --fitted-pattern FA='*_fractional.nii.gz' --fitted-file warp=/data/reg/sub-01_warp.nii.gz
       An ROI-only run over maps named or kept another way: search the folder
       for the FA map under another name, and read the warp from elsewhere.
+
+  %(prog)s --fitted /data/fsl/sub-01 --output /data/out --tensor-order fsl \
+      --fitted-pattern tensor='dti_tensor.nii.gz'
+      An ROI-only run over FSL dtifit output: the tensor is in FSL component
+      order, and is rewritten into MRtrix order as it is imported.
 
 Exit codes:
   0  every subject completed        2  usage or configuration error
@@ -293,9 +302,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             "ALPS-PAS, and either a registration/ subfolder with the "
             "*_jhu2subject_warp_coef inverse warp, which is reused, or "
             "*_dwi_preproc.nii.gz with *_bvecs_preproc and *_bvals_preproc, from "
-            "which registration runs. The tensor must be in MRtrix component "
-            "order (D11, D22, D33, D12, D13, D23); FSL's order is refused. "
-            "Preprocessing and DTI fitting never run, so "
+            "which registration runs. The tensor is read in MRtrix component "
+            f"order ({', '.join(TENSOR_COMPONENTS[TENSOR_ORDER_MRTRIX])}) unless "
+            "--tensor-order says otherwise. Preprocessing and DTI fitting never run, so "
             f"{', '.join(flag for flag, _ in FLAGS_INERT_WITH_FITTED)} and any "
             f"--opt outside {'/'.join(OPT_STAGES_WITH_FITTED)} are usage errors "
             "alongside it; the folder is never written to"
@@ -321,6 +330,19 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             "over whatever DIR holds for that role (repeatable, once per role). "
             "--fitted-file warp=PATH makes the run reuse that warp. The file is "
             "only read"
+        ),
+    )
+    data.add_argument(
+        "--tensor-order",
+        choices=TENSOR_ORDERS,
+        default=None,
+        help=(
+            "With --fitted: the component order the tensor was written in, overriding "
+            "the protocol's (default: mrtrix). mrtrix is dwi2tensor's order ("
+            f"{', '.join(TENSOR_COMPONENTS[TENSOR_ORDER_MRTRIX])}); fsl is dtifit's ("
+            f"{', '.join(TENSOR_COMPONENTS[TENSOR_ORDER_FSL])}), which is rewritten "
+            "into MRtrix order as it is imported. A tensor whose order is declared "
+            "wrongly fails its subject before ROI placement"
         ),
     )
     data.add_argument(
@@ -526,6 +548,10 @@ def build_config(args: argparse.Namespace) -> BatchConfig:
         # `resolve_fitted_inputs` finds them once the ALPS method that decides
         # them is known.
         config.start_from = START_FROM_FITTED
+        # Protocol, so not placement: but what the data is, and the flag wins
+        # over the file as every protocol flag does.
+        if args.tensor_order:
+            config.tensor_order = args.tensor_order
     config.staging_enabled = args.staging
     config.staging_dir = args.staging_dir
 
@@ -775,6 +801,7 @@ def validate_data_flags(args: argparse.Namespace) -> str | None:
             for flag, values in (
                 ("--fitted-pattern", args.fitted_pattern),
                 ("--fitted-file", args.fitted_file),
+                ("--tensor-order", args.tensor_order),
             )
             if values
         ]
@@ -970,7 +997,11 @@ def execute(args: argparse.Namespace) -> int:
     if args.dry_run:
         if resolved is not None:
             table = render.format_fitted_table(
-                subjects[0].subject_id, resolved.discovery, config.output_dir, resolved.explicit
+                subjects[0].subject_id,
+                resolved.discovery,
+                config.output_dir,
+                resolved.explicit,
+                config.tensor_order,
             )
         else:
             table = render.format_subject_table(subjects, config.output_dir, args.id_depth)

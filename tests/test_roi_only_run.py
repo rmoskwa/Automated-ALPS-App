@@ -477,6 +477,56 @@ class TestTensorOrder:
         assert fake.calls == []
         assert not any(isinstance(m, Stage) for m in messages)
 
+    def test_an_fsl_order_tensor_declared_so_is_imported_in_mrtrix_order(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        tensor = folder / "scan7_tensor.nii.gz"
+        mrtrix = nib.load(tensor).get_fdata()
+        save_image(tensor, mrtrix[..., FSL_ORDER])
+        source = tensor.read_bytes()
+        output = tmp_path / "out"
+
+        success, state, _, messages = run_roi_only(folder, output, tensor_order="fsl")
+
+        assert success, logs(messages)
+        assert state.results[0].status == "completed"
+        imported = nib.load(output / SUBJECT / f"{SUBJECT}_tensor.nii.gz")
+        np.testing.assert_array_equal(imported.get_fdata(), mrtrix.astype(np.float32))
+        np.testing.assert_array_equal(imported.affine, AFFINE)
+        assert tensor.read_bytes() == source
+        assert "rewritten into MRtrix order" in logs(messages)
+
+    def test_fsl_order_gives_the_alps_values_mrtrix_order_does(self, tmp_path):
+        as_mrtrix = make_fitted_folder(tmp_path / "a")
+        as_fsl = make_fitted_folder(tmp_path / "b")
+        tensor = as_fsl / "scan7_tensor.nii.gz"
+        save_image(tensor, nib.load(tensor).get_fdata()[..., FSL_ORDER])
+
+        _, mrtrix_state, _, _ = run_roi_only(as_mrtrix, tmp_path / "out_a")
+        _, fsl_state, _, _ = run_roi_only(as_fsl, tmp_path / "out_b", tensor_order="fsl")
+
+        mrtrix_result, fsl_result = mrtrix_state.results[0], fsl_state.results[0]
+        assert fsl_result.alps_lab_bilateral is not None
+        assert fsl_result.alps_lab_bilateral == mrtrix_result.alps_lab_bilateral
+
+    def test_an_mrtrix_order_tensor_declared_fsl_fails_the_subject(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+
+        success, state, fake, messages = run_roi_only(folder, tmp_path / "out", tensor_order="fsl")
+
+        assert success is False
+        assert state.results[0].status == "failed"
+        assert "choose MRtrix3 tensor order" in logs(messages)
+        assert fake.calls == []
+
+    def test_the_fsl_order_refusal_names_the_fsl_choice(self, tmp_path):
+        folder = make_fitted_folder(tmp_path)
+        tensor = folder / "scan7_tensor.nii.gz"
+        save_image(tensor, nib.load(tensor).get_fdata()[..., FSL_ORDER])
+
+        _, _, _, messages = run_roi_only(folder, tmp_path / "out")
+
+        assert "choose FSL tensor order" in logs(messages)
+
     def test_the_expected_order_passes_and_the_run_completes(self, tmp_path):
         folder = make_fitted_folder(tmp_path)
 

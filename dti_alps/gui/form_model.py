@@ -31,6 +31,7 @@ from ..processing.constants import (
     DEFAULT_READOUT_TIME,
     DEFAULT_ROI_METHOD,
     DEFAULT_RPE_SCHEME,
+    DEFAULT_TENSOR_ORDER,
     FA_THRESHOLD,
     ROI_SHAPE_SIZES,
     START_FROM_FITTED,
@@ -406,6 +407,9 @@ class FormState:
     # registering. Run placement, off on every launch: never saved, never in a
     # protocol file.
     reuse_warp: bool = False
+    # The fitted tensor's component order ("mrtrix" or "fsl"): what the data
+    # is, so part of the protocol. Inert on the raw start point.
+    tensor_order: str = DEFAULT_TENSOR_ORDER
     # Each role's name pattern (PRD 0030 decision 2), the glob discovery looks
     # for it under. A user preference: never part of the run or the protocol.
     fitted_patterns: Mapping[str, str] = field(default_factory=lambda: dict(DEFAULT_PATTERNS))
@@ -965,6 +969,7 @@ def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> Ba
         staging_enabled=form_state.staging_enabled and not from_fitted,
         staging_dir=form_state.staging_dir_raw or None,
         start_from=form_state.start_from,
+        tensor_order=form_state.tensor_order,
     )
 
     return BatchState(config=batch_config, subjects=list(subjects))

@@ -139,11 +139,13 @@ def format_fitted_table(
     discovery: "FittedDiscovery",
     output_dir: str,
     explicit: Collection[str],
+    tensor_order: str,
 ) -> list[str]:
     """
     The ``--dry-run`` table of an ROI-only run: every file the run reads and
-    where it came from, whether the run registers or reuses a warp, the stages
-    it would execute, and where the results land.
+    where it came from, the order the tensor is read in, whether the run
+    registers or reuses a warp, the stages it would execute, and where the
+    results land.
 
     ``discovery`` is what the ``--fitted`` folder holds, with the
     ``--fitted-file`` paths laid over it; ``explicit`` names the roles those
@@ -153,6 +155,7 @@ def format_fitted_table(
     """
     import os
 
+    from ..processing.constants import TENSOR_ORDER_FSL
     from ..processing.fitted_maps import run_roles
 
     lines = ["1 subject resolved (ROI-only run):", "", f"  {subject_id}"]
@@ -164,6 +167,10 @@ def format_fitted_table(
             continue
         source = "explicit" if item.role in explicit else f"pattern {item.pattern}"
         lines.append(f"      {item.role + ':':<{width}}{item.path}  ({source})")
+    if tensor_order == TENSOR_ORDER_FSL:
+        lines.append("    tensor order: FSL (rewritten into MRtrix order on import)")
+    else:
+        lines.append("    tensor order: MRtrix")
     if discovery.reuses_warp:
         lines.append("    registration: reusing existing warp")
     else:

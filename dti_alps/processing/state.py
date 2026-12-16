@@ -16,6 +16,7 @@ from .constants import (
     DEFAULT_READOUT_TIME,
     DEFAULT_ROI_METHOD,
     DEFAULT_RPE_SCHEME,
+    DEFAULT_TENSOR_ORDER,
     FA_THRESHOLD,
     START_FROM_RAW,
     AdaptiveSearchConfig,
@@ -111,6 +112,9 @@ class PipelineState:
     # fitted_maps.ROLES).
     start_from: str = START_FROM_RAW
     fitted_inputs: dict[str, str] = field(default_factory=dict)
+    # The fitted tensor's component order (constants.TENSOR_ORDERS); an
+    # FSL-ordered one is rewritten into MRtrix order on import.
+    tensor_order: str = DEFAULT_TENSOR_ORDER
     # Set by an ROI-only run that must register: the preprocessed DWI and
     # gradients among the fitted inputs, read in place. None means the
     # subject's own preprocessing outputs (see brain_mask_inputs).
@@ -279,6 +283,9 @@ class BatchConfig:
 
     # Where the run starts: "raw" DWI, or "fitted" maps (an ROI-only run)
     start_from: str = START_FROM_RAW
+    # The fitted tensor's component order, "mrtrix" or "fsl"; read only by an
+    # ROI-only run.
+    tensor_order: str = DEFAULT_TENSOR_ORDER
 
     # Denoising parameters
     run_denoising: bool = True
