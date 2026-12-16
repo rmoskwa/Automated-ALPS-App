@@ -48,3 +48,34 @@ jobs:
           pytest tests/ \
             --ignore=tests/test_pipeline.py \
             --ignore=tests/test_registration.py
+
+  # The golden run (PRD 0029): an ROI-only run over the reference subject with
+  # the real FSL, compared against the committed golden. Blocks merge. It also
+  # runs on pushes to main, whose caches are the ones a new pull request can read.
+  golden-run:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -el {0} # a login shell, so the micromamba environment is active
+    env:
+      DTI_ALPS_TEST_DATA: ${{ github.workspace }}/.test-data
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The JHU ROI templates applywarp reads are tracked in git-LFS.
+          lfs: true
+      # FSL is installed here at run time, from the pinned file, and cached.
+      # The file pins the Python version too.
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-file: tests/tool-environment.yml
+          cache-environment: true
+      - name: Cache reference data
+        uses: actions/cache@v4
+        with:
+          path: .test-data
+          key: test-data-${{ hashFiles('tests/reference_data/__init__.py') }}
+      - name: Install package with dev extras
+        run: pip install -e ".[dev]"
+      - name: Golden run
+        run: pytest -m integration tests/test_golden_run.py

@@ -14,7 +14,9 @@ JHU-ICBM-FA-1mm.nii.gz
 templates/test_shapes/*
 architecture-review-20260619-130927.html
 
-# Real subject-data volumes — keep local, never publish (sidecars stay committable)
+# Real subject-data volumes — keep local, never publish (sidecars stay committable).
+# One exception, and not in the repository either: derivatives of public CC0 data,
+# published as test-data release assets (tests/reference_data/README.md).
 fixtures/**/*.nii.gz
 
 # PyInstaller / AppImage build output
