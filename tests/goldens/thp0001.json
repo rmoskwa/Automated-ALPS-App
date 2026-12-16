@@ -1,0 +1,182 @@
+{
+  "rois": {
+    "rois": {
+      "left_proj": {
+        "centroid": [
+          75.0,
+          66.0,
+          39.0
+        ],
+        "voxels": 7
+      },
+      "right_proj": {
+        "centroid": [
+          52.0,
+          69.0,
+          40.0
+        ],
+        "voxels": 7
+      },
+      "left_assoc": {
+        "centroid": [
+          80.0,
+          66.0,
+          39.0
+        ],
+        "voxels": 7
+      },
+      "right_assoc": {
+        "centroid": [
+          46.0,
+          69.0,
+          40.0
+        ],
+        "voxels": 7
+      }
+    },
+    "rois_adaptive": {
+      "left_proj": {
+        "centroid": [
+          76.0,
+          66.0,
+          38.0
+        ],
+        "voxels": 7
+      },
+      "right_proj": {
+        "centroid": [
+          52.0,
+          69.0,
+          39.0
+        ],
+        "voxels": 7
+      },
+      "left_assoc": {
+        "centroid": [
+          80.0,
+          65.0,
+          39.0
+        ],
+        "voxels": 7
+      },
+      "right_assoc": {
+        "centroid": [
+          46.0,
+          68.0,
+          40.0
+        ],
+        "voxels": 7
+      }
+    },
+    "rois_square6": {
+      "left_proj": {
+        "centroid": [
+          75.0,
+          66.0,
+          39.0
+        ],
+        "voxels": 9
+      },
+      "right_proj": {
+        "centroid": [
+          52.0,
+          69.0,
+          40.0
+        ],
+        "voxels": 9
+      },
+      "left_assoc": {
+        "centroid": [
+          80.0,
+          66.0,
+          39.0
+        ],
+        "voxels": 9
+      },
+      "right_assoc": {
+        "centroid": [
+          46.0,
+          69.0,
+          40.0
+        ],
+        "voxels": 9
+      }
+    },
+    "rois_square6_adaptive": {
+      "left_proj": {
+        "centroid": [
+          76.0,
+          67.0,
+          37.0
+        ],
+        "voxels": 9
+      },
+      "right_proj": {
+        "centroid": [
+          52.0,
+          69.0,
+          39.0
+        ],
+        "voxels": 9
+      },
+      "left_assoc": {
+        "centroid": [
+          79.0,
+          66.0,
+          38.0
+        ],
+        "voxels": 9
+      },
+      "right_assoc": {
+        "centroid": [
+          46.0,
+          68.0,
+          40.0
+        ],
+        "voxels": 9
+      }
+    }
+  },
+  "alps": {
+    "alps_results.csv": {
+      "sub-THP0001": {
+        "Left Hemisphere ALPS-LAB": 1.259381,
+        "Right Hemisphere ALPS-LAB": 1.36928,
+        "Combined ALPS-LAB": 1.31433,
+        "Left Hemisphere ALPS-PAS": 1.720324,
+        "Right Hemisphere ALPS-PAS": 1.723507,
+        "Combined ALPS-PAS": 1.721916
+      }
+    },
+    "alps_results_rois_adaptive.csv": {
+      "sub-THP0001": {
+        "Left Hemisphere ALPS-LAB": 1.098983,
+        "Right Hemisphere ALPS-LAB": 1.260293,
+        "Combined ALPS-LAB": 1.179638,
+        "Left Hemisphere ALPS-PAS": 1.611536,
+        "Right Hemisphere ALPS-PAS": 1.675549,
+        "Combined ALPS-PAS": 1.643542
+      }
+    },
+    "alps_results_square6.csv": {
+      "sub-THP0001": {
+        "Left Hemisphere ALPS-LAB": 1.196969,
+        "Right Hemisphere ALPS-LAB": 1.321926,
+        "Combined ALPS-LAB": 1.259448,
+        "Left Hemisphere ALPS-PAS": 1.615886,
+        "Right Hemisphere ALPS-PAS": 1.633027,
+        "Combined ALPS-PAS": 1.624457
+      }
+    },
+    "alps_results_square6_adaptive.csv": {
+      "sub-THP0001": {
+        "Left Hemisphere ALPS-LAB": 0.899672,
+        "Right Hemisphere ALPS-LAB": 1.231828,
+        "Combined ALPS-LAB": 1.06575,
+        "Left Hemisphere ALPS-PAS": 1.178206,
+        "Right Hemisphere ALPS-PAS": 1.620409,
+        "Combined ALPS-PAS": 1.399307
+      }
+    }
+  }
+}

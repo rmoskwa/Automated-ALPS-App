@@ -77,5 +77,8 @@ jobs:
           key: test-data-${{ hashFiles('tests/reference_data/__init__.py') }}
       - name: Install package with dev extras
         run: pip install -e ".[dev]"
+      # Activation does not set FSLDIR, and the engine finds FSL through it.
+      - name: Point FSLDIR at the environment
+        run: echo "FSLDIR=$CONDA_PREFIX" >> "$GITHUB_ENV"
       - name: Golden run
         run: pytest -m integration tests/test_golden_run.py
