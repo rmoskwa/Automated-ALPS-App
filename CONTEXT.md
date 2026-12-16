@@ -368,3 +368,28 @@ leaf. Both the pipeline (`registration/fsl.py`) and reanalysis call it.
   construction, not merely an optimization.
 - **Outer looping stays in the callers** — the pipeline's shapes × modes loop lives in
   `fsl.place_rois()`; reanalysis does one shape per invocation.
+
+## Regression checks
+
+How a change to the engine or a front end is shown not to have altered what a run
+produces. Three kinds, cheapest first; each answers a different question.
+
+- **Command snapshot** — the ordered list of tool commands a run's stages issue for one
+  protocol, recorded and compared against a later recording of the same protocol. No
+  tool executes, so it is gathered stage by stage rather than from one uninterrupted
+  run. It answers "did what we ask the tools to do change?".
+  _Avoid_: dry run (that is the CLI's preview of subjects and stages, not of commands).
+- **Golden run** — an ROI-only run over the reference subject's fitted maps with the
+  real tools, whose ROI positions and ALPS values are compared against recorded ones.
+  It answers "did the placement or the numbers change?". The recorded values are the
+  **golden**; a golden changes only deliberately, never as a side effect.
+  _Avoid_: snapshot (that is the command snapshot); baseline.
+- **Smoke run** — a run from raw DWI with the real tools on deliberately small data,
+  checked for sane outputs rather than for particular values. It answers "do the
+  stages still run end to end?". Its numbers carry no scientific meaning, and it may
+  trade accuracy for speed in ways a real run never would.
+  _Avoid_: end-to-end test (a full-size run on real data is also end to end).
+- **Reference subject** — a subject from a public dataset whose derived data the
+  golden run or the smoke run reads; each has its own. Fixed: replacing the golden
+  run's means new goldens.
+  _Avoid_: fixture (pytest's word for something else), test case, phantom.
