@@ -49,6 +49,7 @@ from ..processing.fitted_maps import (
     DEFAULT_PATTERNS,
     FOUND,
     MISSING,
+    OPTIONAL_ROLES,
     ROLES,
     WARP,
     FittedDiscovery,
@@ -550,7 +551,7 @@ def _match_names(row: FittedRow) -> str:
     return ", ".join(os.path.basename(m) for m in row.matches)
 
 
-def _not_read_reason(form_state: FormState, role: str) -> str:
+def _not_read_reason(role: str) -> str:
     """Why the run does not read ``role``'s row, in the row's own words."""
     if role in (WARP, BRAIN_MASK):
         return "warp reuse is off"
@@ -579,7 +580,7 @@ def fitted_row_views(
         row = _fitted_row(form_state, role)
         problems = [p.message for p in fitted.inspection.header_problems if p.path == row.path]
         if role not in read:
-            status, detail = NOT_READ, _not_read_reason(form_state, role)
+            status, detail = NOT_READ, _not_read_reason(role)
         elif row.path and problems:
             status, detail = CHECK_PROBLEM, "; ".join(problems)
         elif row.path:
@@ -594,7 +595,7 @@ def fitted_row_views(
                 f"more than one match ({_match_names(row)}): "
                 "narrow the name pattern or pick one by hand"
             )
-        elif role == BRAIN_MASK:
+        elif role in OPTIONAL_ROLES:
             status, detail = CHECK_NOTE, "optional"
         elif searched:
             status, detail = (
@@ -797,7 +798,7 @@ def _fitted_input_blockers(form_state: FormState, fitted: FittedStart) -> list[B
             blockers.append(Blocker(text, NAV_DATA_INPUT))
         elif row.role == WARP:
             blockers.append(Blocker("No registration warp to reuse", NAV_DATA_INPUT))
-        elif row.role != BRAIN_MASK:
+        elif row.role not in OPTIONAL_ROLES:
             missing = True
     if missing:
         blockers.insert(0, Blocker("Missing fitted inputs", NAV_DATA_INPUT))

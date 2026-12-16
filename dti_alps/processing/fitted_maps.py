@@ -64,8 +64,9 @@ BRAIN_MASK = "brain_mask"
 # preprocessed DWI and its gradients.
 _REGISTRATION_INPUTS = ("dwi_preproc", "bvecs_preproc", "bvals_preproc")
 
-#: The roles a run can go without: no warp means registration runs.
-OPTIONAL_ROLES = (WARP, BRAIN_MASK)
+#: The roles a run reads but can go without. The warp is not one: it is read
+#: only by a run that reuses it.
+OPTIONAL_ROLES = (BRAIN_MASK,)
 
 #: Every role a fitted input can fill, in report order.
 ROLES: tuple[str, ...] = (*_STATE_PATHS, WARP, BRAIN_MASK, *_REGISTRATION_INPUTS)
@@ -121,9 +122,8 @@ def run_roles(alps_method: str, reuses_warp: bool) -> tuple[str, ...]:
 
     The maps the method needs, always. When the warp is reused, the warp and
     the brain mask too; when it is not, the preprocessed DWI and gradients that
-    registration reads instead. Everything but the warp and the brain mask
-    (:data:`OPTIONAL_ROLES`) is required by the engine; a front end that asks
-    for warp reuse outright holds a missing warp against the run itself.
+    registration reads instead. Everything but the brain mask
+    (:data:`OPTIONAL_ROLES`) is required.
     """
     registration = (WARP, BRAIN_MASK) if reuses_warp else _REGISTRATION_INPUTS
     return (*map_roles(alps_method), *registration)

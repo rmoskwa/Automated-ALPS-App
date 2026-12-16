@@ -354,6 +354,25 @@ class TestRoiOnlyRunWithoutAWarp:
         assert row.lab_combined is not None and row.pas_combined is not None
         assert read_completion_marker(output / SUBJECT).status == "completed"
 
+    def test_a_warp_in_the_folder_that_is_not_a_fitted_input_is_not_read(self, tmp_path):
+        """Warp reuse off: the front end leaves the warp and mask out, and the run registers."""
+        folder = make_fitted_folder(tmp_path, warp=False)
+        (folder / "registration").mkdir()
+        warp = folder / "registration" / "scan7_jhu2subject_warp_coef.nii.gz"
+        mask = folder / "registration" / "scan7_brain_mask.nii.gz"
+        save_image(warp, np.zeros(GRID))
+        save_image(mask, np.ones(GRID))
+        config = fitted_config(folder, tmp_path / "out")
+        for role in ("warp", "brain_mask"):
+            del config.fitted_inputs[role]
+
+        success, _, fake, messages = run_fitted(config)
+
+        assert success, logs(messages)
+        issued = [Path(cmd[0]).name for cmd in fake.calls]
+        assert issued == ["dwi2mask", "fslmaths", "flirt", "fnirt", "invwarp", *["applywarp"] * 4]
+        assert str(warp) not in logs(messages) and str(mask) not in logs(messages)
+
     def test_the_dwi_and_gradients_are_read_in_place(self, tmp_path):
         folder = make_fitted_folder(tmp_path, warp=False)
         output = tmp_path / "out"
