@@ -44,6 +44,8 @@ from dti_alps.gui.form_model import (
     fitted_match_counters,
     fitted_row_views,
     fitted_subjects,
+    folder_selected_after_add,
+    folder_selected_after_remove,
     hidden_pages,
     merge_discovery,
     pick_fitted_file,
@@ -1514,20 +1516,20 @@ class TestFittedFolderViews:
 
         assert _statuses(_list_form([a, b], alps_method="ALPS-LAB", reuse_warp=True)) == [
             "OK",
-            "Issue",
+            "1 missing",
         ]
 
     def test_an_ambiguous_role_is_an_issue(self, tmp_path):
         a, b = _study(tmp_path, "sub-01", "sub-02")
         save_map(tmp_path / "study" / "sub-01" / "other_FA.nii.gz")
 
-        assert _statuses(_list_form([a, b], reuse_warp=True)) == ["Issue", "OK"]
+        assert _statuses(_list_form([a, b], reuse_warp=True)) == ["1 ambiguous", "OK"]
 
     def test_a_failed_header_check_is_an_issue(self, tmp_path):
         a, b = _study(tmp_path, "sub-01", "sub-02")
         save_map(tmp_path / "study" / "sub-02" / "scan7_FA.nii.gz", grid=(9, 9, 9))
 
-        assert _statuses(_list_form([a, b], reuse_warp=True)) == ["OK", "Issue"]
+        assert _statuses(_list_form([a, b], reuse_warp=True)) == ["OK", "header mismatch"]
 
     def test_a_role_the_run_does_not_read_is_no_issue(self, tmp_path):
         folders = _study(tmp_path, "sub-01", "sub-02", suffixes=LAB_SUFFIXES)
@@ -1536,15 +1538,15 @@ class TestFittedFolderViews:
         both = _list_form(folders, alps_method="Both", reuse_warp=True)
 
         assert _statuses(lab) == ["OK", "OK"]
-        assert _statuses(both) == ["Issue", "Issue"]
+        assert _statuses(both) == ["4 missing", "4 missing"]
 
     def test_the_roles_read_follow_warp_reuse(self, tmp_path):
         (with_warp,) = _study(tmp_path, "sub-01")
         (with_dwi,) = _study(tmp_path, "sub-02", warp=False)
         folders = [with_warp, with_dwi]
 
-        assert _statuses(_list_form(folders, reuse_warp=True)) == ["OK", "Issue"]
-        assert _statuses(_list_form(folders, reuse_warp=False)) == ["Issue", "OK"]
+        assert _statuses(_list_form(folders, reuse_warp=True)) == ["OK", "1 missing"]
+        assert _statuses(_list_form(folders, reuse_warp=False)) == ["3 missing", "OK"]
 
     def test_no_brain_mask_is_no_issue(self, tmp_path):
         """The one optional role: the run goes ahead without it."""
@@ -1557,7 +1559,7 @@ class TestFittedFolderViews:
         (a,) = _study(tmp_path, "sub-01")
         save_map(tmp_path / "study" / "sub-01" / "other_FA.nii.gz")
         form = _list_form([a], reuse_warp=True)
-        assert _statuses(form) == ["Issue"]
+        assert _statuses(form) == ["1 ambiguous"]
 
         picked = pick_fitted_file(form.fitted_rows, "FA", f"{a}/scan7_FA.nii.gz")
 
@@ -1568,7 +1570,18 @@ class TestFittedFolderViews:
         form = _list_form([a])
 
         assert fitted_folder_views(form, _fitted_start(form)) == [
-            FittedFolderView("sub-01", a, ok=False, status="Issue")
+            FittedFolderView("sub-01", a, ok=False, status="8 missing")
+        ]
+
+    def test_every_kind_of_issue_is_summarised_together(self, tmp_path):
+        (a,) = _study(tmp_path, "sub-01")
+        (b,) = _study(tmp_path, "sub-02", suffixes=("FA", "V1", "L2"))
+        save_map(tmp_path / "study" / "sub-02" / "other_V1.nii.gz")
+        save_map(tmp_path / "study" / "sub-02" / "scan7_L2.nii.gz", grid=(9, 9, 9))
+
+        assert _statuses(_list_form([a, b], reuse_warp=True)) == [
+            "OK",
+            "4 missing, 1 ambiguous, header mismatch",
         ]
 
     def test_no_folders_is_no_rows(self):
@@ -1623,16 +1636,103 @@ class TestFittedFolderReadiness:
         ]
         assert _fitted_readiness(form).can_run is False
 
-    def test_the_first_folders_header_problems_reach_its_rows(self, tmp_path):
-        """With several folders the rows show the first one's own check."""
-        a, b = _study(tmp_path, "a", "b")
-        save_map(tmp_path / "study" / "a" / "scan7_L2.nii.gz", grid=(9, 9, 9))
-        form = _list_form([a, b], reuse_warp=True)
 
-        views = {view.role: view for view in fitted_row_views(form)}
+def _shown(form: FormState) -> dict[str, FittedRowView]:
+    return {view.role: view for view in fitted_row_views(form, _fitted_start(form))}
 
-        assert views["L2"].status == "problem"
+
+class TestSelectedFolderTable:
+    """The role table shows the selected folder (PRD 0031 decision 9)."""
+
+    def test_the_table_shows_the_selected_folders_files(self, tmp_path):
+        a, b = _study(tmp_path, "sub-01", "sub-02")
+
+        views = _shown(_list_form([a, b], reuse_warp=True, selected_fitted_folder=1))
+
+        assert views["FA"].path == f"{b}/scan7_FA.nii.gz"
         assert views["FA"].status == "found"
+
+    def test_the_table_shows_the_selected_folders_issues(self, tmp_path):
+        (a,) = _study(tmp_path, "sub-01")
+        (b,) = _study(tmp_path, "sub-02", suffixes=("FA", "V1"))
+        save_map(tmp_path / "study" / "sub-02" / "other_V1.nii.gz")
+
+        views = _shown(
+            _list_form([a, b], alps_method="ALPS-LAB", reuse_warp=True, selected_fitted_folder=1)
+        )
+
+        assert {role: view.status for role, view in views.items() if role in ROLES[:3]} == {
+            "FA": "found",
+            "tensor": "missing",
+            "V1": "ambiguous",
+        }
+
+    def test_an_ambiguous_row_of_several_folders_is_fixed_by_the_pattern_alone(self, tmp_path):
+        """Nothing is picked by hand with two or more folders (PRD 0031 decision 10)."""
+        a, b = _study(tmp_path, "sub-01", "sub-02")
+        save_map(tmp_path / "study" / "sub-01" / "other_FA.nii.gz")
+
+        views = _shown(_list_form([a, b], reuse_warp=True))
+
+        assert views["FA"].detail == (
+            "more than one match (other_FA.nii.gz, scan7_FA.nii.gz): narrow the name pattern"
+        )
+
+    def test_the_selected_folders_header_problems_reach_its_rows(self, tmp_path):
+        a, b = _study(tmp_path, "a", "b")
+        save_map(tmp_path / "study" / "b" / "scan7_L2.nii.gz", grid=(9, 9, 9))
+
+        first = _shown(_list_form([a, b], reuse_warp=True))
+        second = _shown(_list_form([a, b], reuse_warp=True, selected_fitted_folder=1))
+
+        assert (first["L2"].status, second["L2"].status) == ("found", "problem")
+
+    def test_a_selection_past_the_end_shows_the_last_folder(self, tmp_path):
+        """As after removing the selected folder from the end of the list."""
+        a, b = _study(tmp_path, "sub-01", "sub-02")
+
+        views = _shown(_list_form([a, b], reuse_warp=True, selected_fitted_folder=5))
+
+        assert views["FA"].path == f"{b}/scan7_FA.nii.gz"
+
+    def test_after_an_add_the_first_affected_folder_is_selected(self, tmp_path):
+        (a,) = _study(tmp_path, "sub-01")
+        b, c = _study(tmp_path, "sub-02", "sub-03", suffixes=("V1",))
+        form = _list_form([a, b, c], reuse_warp=True)
+
+        assert folder_selected_after_add(form, _fitted_start(form)) == 1
+
+    def test_after_an_add_with_no_issue_the_first_folder_is_selected(self, tmp_path):
+        form = _list_form(
+            _study(tmp_path, "a", "b", "c"), reuse_warp=True, selected_fitted_folder=2
+        )
+
+        assert folder_selected_after_add(form, _fitted_start(form)) == 0
+
+    def test_a_remove_keeps_the_selected_folder_selected(self, tmp_path):
+        form = _list_form(_study(tmp_path, "a", "b", "c", "d"), selected_fitted_folder=2)
+
+        assert folder_selected_after_remove(form, [0, 3]) == 1
+
+    def test_removing_the_selected_folder_selects_the_one_in_its_place(self, tmp_path):
+        form = _list_form(_study(tmp_path, "a", "b", "c", "d"), selected_fitted_folder=1)
+
+        assert folder_selected_after_remove(form, [2, 1]) == 1
+
+    def test_removing_the_selected_folder_at_the_end_selects_the_new_last(self, tmp_path):
+        form = _list_form(_study(tmp_path, "a", "b", "c"), selected_fitted_folder=2)
+
+        assert folder_selected_after_remove(form, [2]) == 1
+
+    def test_with_one_folder_the_table_shows_the_rows(self, tmp_path):
+        """As before the list: a file picked by hand shows, whatever is selected."""
+        (a,) = _study(tmp_path, "sub-01")
+        rows = pick_fitted_file(EMPTY_FITTED_ROWS, "FA", f"{a}/scan7_FA.nii.gz")
+
+        views = _shown(_list_form([a], fitted_rows=rows, selected_fitted_folder=3))
+
+        assert (views["FA"].path, views["FA"].detail) == (f"{a}/scan7_FA.nii.gz", "picked by hand")
+        assert views["tensor"].path == f"{a}/scan7_tensor.nii.gz"
 
 
 def _counts(form: FormState) -> dict[str, str]:
@@ -1695,7 +1795,7 @@ class TestFittedMatchCounters:
         save_map(tmp_path / "study" / "b" / "scan7_FA.nii.gz", grid=(9, 9, 9))
         form = _list_form([a, b])
 
-        assert _statuses(form) == ["OK", "Issue"]
+        assert _statuses(form) == ["OK", "header mismatch"]
         assert set(_counts(form).values()) == {"2/2"}
 
 

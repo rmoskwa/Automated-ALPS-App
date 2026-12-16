@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -133,6 +134,8 @@ from .form_model import (
     fitted_match_counters,
     fitted_row_views,
     fitted_subjects,
+    folder_selected_after_add,
+    folder_selected_after_remove,
     has_several_folders,
     hidden_pages,
     is_fitted,
@@ -140,6 +143,7 @@ from .form_model import (
     preflight_query,
     remove_fitted_folders,
     rows_for_folders,
+    shown_fitted_folder,
     with_fitted_pattern,
 )
 from .pattern_settings import load_fitted_patterns, open_settings, save_fitted_patterns
@@ -199,6 +203,11 @@ _FITTED_ROW_STYLES = {
     CHECK_NOTE: ("", _STRIP_RUNNING_COLOR),
     NOT_READ: ("", "gray"),
 }
+
+# A fitted folder with an issue: its whole row in the folder list is tinted
+# amber, matching the readiness strip's to-do tone (never red). Whether it has
+# one, and the summary, come from ``form_model.fitted_folder_views``.
+_FOLDER_ISSUE_BG = "#ffe9c7"
 
 # Where a fitted-input row says its status. An empty row the run reads says why
 # in its own file field, as the placeholder; a row that needs a decision opens
@@ -498,6 +507,9 @@ class DTIALPSApplication(QMainWindow):
         # last check of it. Kept for the session beside the raw subject list,
         # and like it never saved.
         self.fitted_folders: tuple[FittedFolder, ...] = ()
+        # The list position of the folder the role table shows (PRD 0031
+        # decision 9); ``form_model.shown_fitted_folder`` keeps it in range.
+        self.selected_fitted_folder = 0
         # Each role's name pattern (PRD 0030 decision 10): remembered between
         # launches, so loaded here and saved on every change.
         self._settings = open_settings()
@@ -589,6 +601,7 @@ class DTIALPSApplication(QMainWindow):
             start_from=self._start_from(),
             fitted_folders=self.fitted_folders,
             fitted_rows=self.fitted_rows,
+            selected_fitted_folder=self.selected_fitted_folder,
             reuse_warp=self._checked("reuse_warp_check", False),
             fitted_patterns=self.fitted_patterns,
             id_depth=self.id_depth_spin.value(),
@@ -1172,6 +1185,7 @@ class DTIALPSApplication(QMainWindow):
         self.fitted_folders_tree.setColumnWidth(1, 500)
         self.fitted_folders_tree.setMinimumHeight(70)
         self.fitted_folders_tree.setMaximumHeight(140)
+        self.fitted_folders_tree.currentItemChanged.connect(self._on_fitted_folder_selected)
         box.addWidget(self.fitted_folders_tree)
 
         row = QHBoxLayout()
@@ -1373,6 +1387,10 @@ class DTIALPSApplication(QMainWindow):
         listed = [folder.path for folder in self.fitted_folders]
         self.fitted_folders = self._check_fitted_folders([*listed, *add.paths])
         self.fitted_rows = rows_for_folders(self.fitted_rows, self.fitted_folders)
+        form_state = self._form_state()
+        self.selected_fitted_folder = folder_selected_after_add(
+            form_state, self._fitted_start(form_state)
+        )
         self._log(f"Added {len(add.paths)} fitted-maps folder(s) from {path}")
         self._update_run_button_state()
 
@@ -1382,9 +1400,17 @@ class DTIALPSApplication(QMainWindow):
         positions = {tree.indexOfTopLevelItem(item) for item in tree.selectedItems()}
         if not positions:
             return
+        self.selected_fitted_folder = folder_selected_after_remove(self._form_state(), positions)
         self.fitted_folders = remove_fitted_folders(self.fitted_folders, positions)
         self.fitted_rows = rows_for_folders(self.fitted_rows, self.fitted_folders)
         tree.clearSelection()
+        self._update_run_button_state()
+
+    def _on_fitted_folder_selected(self, item: QTreeWidgetItem | None) -> None:
+        """Show the clicked folder's files in the role table."""
+        if item is None:
+            return
+        self.selected_fitted_folder = self.fitted_folders_tree.indexOfTopLevelItem(item)
         self._update_run_button_state()
 
     def _on_fitted_pattern_edited(self, role: str) -> None:
@@ -1473,17 +1499,33 @@ class DTIALPSApplication(QMainWindow):
             return
         tree = self.fitted_folders_tree
         folder_views = fitted_folder_views(form_state, fitted)
-        while tree.topLevelItemCount() > len(folder_views):
-            tree.takeTopLevelItem(tree.topLevelItemCount() - 1)
-        for row, folder_view in enumerate(folder_views):
-            item = tree.topLevelItem(row) or QTreeWidgetItem(tree)
-            for column, text in enumerate(
-                (folder_view.subject_id, folder_view.folder, folder_view.status)
+        issue_bg = QBrush(QColor(_FOLDER_ISSUE_BG))
+        # Redrawing the list must not read as the user picking a folder.
+        tree.blockSignals(True)
+        try:
+            while tree.topLevelItemCount() > len(folder_views):
+                tree.takeTopLevelItem(tree.topLevelItemCount() - 1)
+            for row, folder_view in enumerate(folder_views):
+                item = tree.topLevelItem(row) or QTreeWidgetItem(tree)
+                for column, text in enumerate(
+                    (folder_view.subject_id, folder_view.folder, folder_view.status)
+                ):
+                    item.setText(column, text)
+                    item.setBackground(column, QBrush() if folder_view.ok else issue_bg)
+                item.setToolTip(1, folder_view.folder)
+            selected = tree.topLevelItem(shown_fitted_folder(form_state))
+            # A Remove clears the selection but may leave the shown folder
+            # current, so the highlight is restored as well as the current row.
+            if selected is not None and (
+                tree.currentItem() is not selected or not selected.isSelected()
             ):
-                item.setText(column, text)
-            item.setToolTip(1, folder_view.folder)
+                tree.setCurrentItem(selected)
+        finally:
+            tree.blockSignals(False)
         if has_several_folders(form_state):
-            subject_text = f"{len(subjects)} subjects, one per folder. The rows show the first."
+            subject_text = (
+                f"{len(subjects)} subjects, one per folder. The rows show the selected folder."
+            )
         elif subjects:
             subject_text = f"Subject ID: {subjects[0].subject_id} (from the FA map's folder)"
         else:
