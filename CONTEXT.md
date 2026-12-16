@@ -180,9 +180,10 @@ The artifact the engine writes and the viewer/reports read. Owned by
     that globs: it reads names and reports each role found, missing or ambiguous,
     and its `paths` are the mapping a front end passes on.
     `inspect_fitted_inputs(inputs, alps_method)`, `check_fitted_run(config, subject)`
-    (the refusal before anything is written, which the batch route asks for every
-    subject before the first one starts) and `import_fitted_maps` work from the
-    mapping alone. `run_roles(alps_method, reuses_warp)` is the one home of which roles a
+    (the refusal before anything is written) and `import_fitted_maps` work from the
+    mapping alone. `check_fitted_subjects(config, subjects)` is what the batch route
+    asks before the first subject starts: `check_fitted_run` for every subject, and
+    no subject's output folder linked into another subject's inputs. `run_roles(alps_method, reuses_warp)` is the one home of which roles a
     run reads (PRD 0030 decision 3). A `warp` path means the warp is reused. The output directory may not
     be, be inside, or be the parent of any directory holding a fitted input, and
     the import logs every source path.

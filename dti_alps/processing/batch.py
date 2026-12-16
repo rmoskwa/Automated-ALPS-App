@@ -189,8 +189,8 @@ class BatchRunner:
         FittedMapsError
             If an ROI-only run cannot start: any subject's fitted inputs are
             incomplete or fail a header check, or the output directory would
-            put results into a directory holding one of them. Every subject is
-            checked before anything is written.
+            put any subject's results into a directory holding one of them.
+            Every subject is checked before anything is written.
 
         Returns
         -------
@@ -199,14 +199,13 @@ class BatchRunner:
         """
         # Import here to avoid circular imports
         from .discovery import check_reverse_pe_available, check_unique_subject_ids
-        from .fitted_maps import check_fitted_run
+        from .fitted_maps import check_fitted_subjects
         from .pipeline import PipelineRunner
 
         check_unique_subject_ids(self.batch_state.subjects)
         config = self.batch_state.config
         if config.start_from == START_FROM_FITTED:
-            for subject in self.batch_state.subjects:
-                check_fitted_run(config, subject)
+            check_fitted_subjects(config, self.batch_state.subjects)
         else:
             check_reverse_pe_available(
                 self.batch_state.subjects, config.rpe_scheme, config.use_synb0

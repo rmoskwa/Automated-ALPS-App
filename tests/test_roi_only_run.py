@@ -15,12 +15,13 @@ import nibabel as nib
 import numpy as np
 import pytest
 
+from dti_alps.cli.run import _results_from_markers as results_from_markers
 from dti_alps.cli.run import partition_for_resume
 from dti_alps.processing.batch import BatchRunner
 from dti_alps.processing.config_io import protocol_hash
 from dti_alps.processing.discovery import SubjectFiles, SubjectIdCollisionError
 from dti_alps.processing.fitted_maps import FittedMapsError, discover_fitted_inputs
-from dti_alps.processing.messages import Log, Stage
+from dti_alps.processing.messages import Log, Stage, SubjectComplete, SubjectStart
 from dti_alps.processing.registration.fsl import FSLRegistration
 from dti_alps.processing.results_layout import read_alps_csv, read_completion_marker
 from dti_alps.processing.state import BatchConfig, BatchState
@@ -883,6 +884,20 @@ class TestSeveralSubjectsRefusedBeforeAnythingIsWritten:
 
         assert not output.exists()
 
+    def test_one_subjects_output_folder_linked_to_another_subjects_inputs(self, tmp_path):
+        """No subject's results may land in any subject's fitted inputs."""
+        subjects = make_cohort(tmp_path)
+        output = tmp_path / "out"
+        output.mkdir()
+        (output / "sub-01").symlink_to(subjects[1].folder_path, target_is_directory=True)
+        before = snapshot(tmp_path / "fitted")
+
+        with pytest.raises(FittedMapsError, match="output directory.*sub-01"):
+            run_cohort(subjects, output)
+
+        assert snapshot(tmp_path / "fitted") == before
+        assert list(output.iterdir()) == [output / "sub-01"]
+
     def test_two_subjects_with_one_subject_id(self, tmp_path):
         first = make_cohort(tmp_path / "site-a", ids=("sub-01",))
         second = make_cohort(tmp_path / "site-b", ids=("sub-01",))
@@ -894,30 +909,60 @@ class TestSeveralSubjectsRefusedBeforeAnythingIsWritten:
         assert not output.exists()
 
 
+def run_interrupted(subjects, output, after: int):
+    """Run ``subjects`` as one ROI-only batch, cancelled once ``after`` of them finished."""
+    config = BatchConfig(start_from="fitted", output_dir=str(output))
+    state = BatchState(config=config, subjects=list(subjects))
+
+    def cancel_part_way(message):
+        if isinstance(message, SubjectComplete) and message.index == after - 1:
+            runner.cancel()
+
+    runner = BatchRunner(state, progress_callback=cancel_part_way, runner=RegisteringToolRunner())
+    runner.run_batch()
+    return state
+
+
 @pytest.mark.usefixtures("fsl_present")
 class TestResumingSeveralRoiOnlySubjects:
-    """What ``--resume`` asks of a batch that stopped part-way."""
+    """What ``--resume`` makes of a batch that was interrupted part-way."""
 
     def test_subjects_completed_under_this_protocol_are_skipped(self, tmp_path):
         subjects = make_cohort(tmp_path)
         output = tmp_path / "out"
-        _, interrupted, _ = run_cohort(subjects[:2], output)
+        interrupted = run_interrupted(subjects, output, after=2)
+        assert [r.status for r in interrupted.results] == ["completed", "completed", "skipped"]
 
         done, todo = partition_for_resume(subjects, interrupted.config)
 
         assert [s.subject_id for s in done] == ["sub-01", "sub-02"]
         assert [s.subject_id for s in todo] == ["sub-03"]
 
-    def test_the_rest_of_the_batch_then_completes(self, tmp_path):
+    def test_the_resumed_batch_runs_only_the_rest_and_reports_every_subject(self, tmp_path):
         subjects = make_cohort(tmp_path)
         output = tmp_path / "out"
-        _, interrupted, _ = run_cohort(subjects[:2], output)
-        _, todo = partition_for_resume(subjects, interrupted.config)
+        config = run_interrupted(subjects, output, after=2).config
+        done, todo = partition_for_resume(subjects, config)
+        first_run = {s.subject_id: snapshot(output / s.subject_id) for s in done}
 
-        success, _, messages = run_cohort(todo, output)
+        # What `run --resume` does: the rest is the work, the done are seeded as results.
+        resumed = BatchState(config=config, subjects=todo)
+        resumed.results.extend(results_from_markers(done, config))
+        messages = []
+        runner = RegisteringToolRunner()
+        BatchRunner(resumed, progress_callback=messages.append, runner=runner).run_batch()
 
-        assert success, logs(messages)
-        assert partition_for_resume(subjects, interrupted.config) == (subjects, [])
+        assert [r.status for r in resumed.results] == ["completed"] * 3, logs(messages)
+        assert [m.subject_id for m in messages if isinstance(m, SubjectStart)] == ["sub-03"]
+        assert {s.subject_id: snapshot(output / s.subject_id) for s in done} == first_run
+        assert partition_for_resume(subjects, config) == (subjects, [])
+        csvs = sorted(output.glob("alps_results*.csv"))
+        assert len(csvs) == 2
+        for csv_path in csvs:
+            rows = read_alps_csv(csv_path).rows
+            assert sorted(rows) == ["sub-01", "sub-02", "sub-03"]
+            assert {row.status for row in rows.values()} == {"completed"}
+            assert all(row.lab_combined is not None for row in rows.values())
 
     def test_a_changed_protocol_reprocesses_every_subject(self, tmp_path):
         subjects = make_cohort(tmp_path)
