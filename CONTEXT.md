@@ -53,8 +53,8 @@ The engine has two, and neither is a client of the other.
   confusing it with reanalysis, which re-places ROIs in place over an output
   directory a run already produced.
 - **Fitted inputs** — the input of an ROI-only run: one file per role, each its own
-  path, wherever it lives. The roles are the maps (`FA`, `tensor` in MRtrix component
-  order, `V1`, and `L2/L3/V2/V3` for ALPS-PAS), plus either a registration warp (with
+  path, wherever it lives. The roles are the maps (`FA`, `tensor` in the declared
+  **tensor order**, `V1`, and `L2/L3/V2/V3` for ALPS-PAS), plus either a registration warp (with
   an optional brain mask) or the preprocessed DWI and gradients needed to make one.
   Every file is read-only input: the maps are copied into the run's output directory
   under the pipeline's own names, and no source directory is ever written to. The
@@ -74,6 +74,13 @@ The engine has two, and neither is a client of the other.
   ambiguous (its pattern matches more than one file) or fails the header check. A run
   does not start while any folder in it has an issue; the folder is fixed on disk or
   removed from the run.
+- **Tensor order** — the one choice, for the whole run, of the component order every
+  subject's fitted tensor was written in: MRtrix3 (`dwi2tensor`: D11, D22, D33, D12,
+  D13, D23, the default) or FSL (`dtifit`: Dxx, Dxy, Dxz, Dyy, Dyz, Dzz). An FSL-ordered
+  tensor is rewritten into MRtrix order as it is imported, so the results folder holds
+  one order whatever the source. The tensor-order check then refuses a tensor whose
+  declared order is wrong. Part of the protocol (`tensor_order`), since it says what
+  the data is; a run from raw DWI ignores it.
 - **Warp reuse** — the one choice, for the whole run, of whether each subject's
   registration warp is read from its fitted inputs (registration skipped, and a
   missing warp is a folder issue) or made by registration for every subject.
