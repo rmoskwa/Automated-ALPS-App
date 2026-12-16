@@ -803,6 +803,42 @@ def fitted_folder_views(
     ]
 
 
+@dataclass(frozen=True)
+class MatchCounter:
+    """
+    The N/M counter beside one role's name pattern: in ``matched`` of the
+    ``folders`` listed, the pattern matches exactly one file.
+    """
+
+    role: str
+    matched: int
+    folders: int
+
+    @property
+    def text(self) -> str:
+        return f"{self.matched}/{self.folders}"
+
+    @property
+    def short(self) -> bool:
+        """True when some folder misses the pattern: the counter is tinted amber."""
+        return self.matched < self.folders
+
+
+def fitted_match_counters(form_state: FormState) -> dict[str, MatchCounter]:
+    """The N/M counter of each name pattern, by role (PRD 0031 decision 13)."""
+    folders = form_state.fitted_folders
+    if not has_several_folders(form_state):
+        return {}
+    return {
+        role: MatchCounter(
+            role,
+            sum(1 for folder in folders if role in folder.discovery.paths),
+            len(folders),
+        )
+        for role in read_fitted_roles(form_state)
+    }
+
+
 def build_batch_state(form_state: FormState, subjects: list[SubjectFiles]) -> BatchState:
     """
     Assemble a ``BatchState`` from a form snapshot and the subject list.
