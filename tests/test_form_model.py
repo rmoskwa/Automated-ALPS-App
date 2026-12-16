@@ -37,6 +37,7 @@ from dti_alps.gui.form_model import (
     merge_discovery,
     pick_fitted_file,
     preflight_query,
+    read_fitted_roles,
     remembered_fitted_patterns,
     visible_fitted_roles,
     with_fitted_pattern,
@@ -868,7 +869,7 @@ class TestFittedPatternEdit:
             fitted_patterns=patterns,
         )
 
-        assert fitted_row_views(form)[0].detail == "no dti_FA.nii.gz in the fitted-maps folder"
+        assert fitted_row_views(form)[0].detail == "no dti_FA.nii.gz in the folder"
 
     def test_patterns_reach_neither_the_protocol_file_nor_its_hash(self, tmp_path):
         folder = make_folder(tmp_path)
@@ -905,9 +906,10 @@ class TestRememberedFittedPatterns:
 
 
 class TestFittedRowVisibility:
-    """Which rows show follows the run (PRD 0030 decision 3)."""
+    """Which rows show, and which of them the run reads (PRD 0030 decision 3)."""
 
     WARP_ROWS = pick_fitted_file(EMPTY_FITTED_ROWS, "warp", "/reg/warp.nii.gz")
+    REGISTRATION_ROWS = ("warp", "brain_mask", "dwi_preproc", "bvecs_preproc", "bvals_preproc")
 
     def test_pas_rows_show_only_for_alps_pas_or_both(self):
         pas = set(PAS_SUFFIXES)
@@ -916,13 +918,21 @@ class TestFittedRowVisibility:
         for method in ("ALPS-PAS", "Both"):
             assert pas <= set(visible_fitted_roles(_fitted_form(alps_method=method)))
 
-    def test_with_a_warp_the_mask_row_shows_and_the_preprocessed_rows_are_hidden(self):
+    def test_every_registration_row_shows_with_or_without_a_warp(self):
+        """Choosing or clearing a warp never adds or removes a row."""
+        shown = ("FA", "tensor", "V1", *self.REGISTRATION_ROWS)
+
+        assert visible_fitted_roles(_fitted_form(alps_method="ALPS-LAB")) == shown
+        with_warp = _fitted_form(alps_method="ALPS-LAB", fitted_rows=self.WARP_ROWS)
+        assert visible_fitted_roles(with_warp) == shown
+
+    def test_with_a_warp_the_run_reads_the_mask_and_not_the_preprocessed_files(self):
         form = _fitted_form(alps_method="ALPS-LAB", fitted_rows=self.WARP_ROWS)
 
-        assert visible_fitted_roles(form) == ("FA", "tensor", "V1", "warp", "brain_mask")
+        assert read_fitted_roles(form) == ("FA", "tensor", "V1", "warp", "brain_mask")
 
-    def test_without_a_warp_the_preprocessed_rows_show_and_there_is_no_mask_row(self):
-        assert visible_fitted_roles(_fitted_form(alps_method="ALPS-LAB")) == (
+    def test_without_a_warp_the_run_reads_the_preprocessed_files_and_no_mask(self):
+        assert read_fitted_roles(_fitted_form(alps_method="ALPS-LAB")) == (
             "FA",
             "tensor",
             "V1",
@@ -932,8 +942,8 @@ class TestFittedRowVisibility:
             "bvals_preproc",
         )
 
-    def test_the_run_takes_only_the_files_the_visible_rows_show(self):
-        """A hidden row keeps its path for the session; the run does not read it."""
+    def test_the_run_takes_only_the_files_of_the_rows_it_reads(self):
+        """A row the run does not read keeps its path for the session."""
         rows = self.WARP_ROWS
         for role in ("FA", "L2", "dwi_preproc"):
             rows = pick_fitted_file(rows, role, f"/maps/{role}.nii.gz")
@@ -1151,7 +1161,7 @@ class TestFittedStartPointReadiness:
         (folder / "registration" / "other_jhu2subject_warp_coef.nii.gz").write_bytes(b"")
         form = _fitted_form(folder, alps_method="ALPS-LAB")
 
-        assert visible_fitted_roles(form) == ("FA", "tensor", "V1", "warp")
+        assert read_fitted_roles(form) == ("FA", "tensor", "V1", "warp")
         (blocker,) = _fitted_blockers(form)
         assert blocker.text.startswith("Registration warp: more than one match (")
 
@@ -1297,6 +1307,7 @@ class TestFittedRowViews:
             FittedRowView(
                 "warp", "Registration warp", "", "note", "none chosen: registration will run"
             ),
+            FittedRowView("brain_mask", "Brain mask", "", "not_read", "not used without a warp"),
             FittedRowView("dwi_preproc", "Preprocessed DWI", "", "missing", "no file chosen"),
             FittedRowView("bvecs_preproc", "Preprocessed bvecs", "", "missing", "no file chosen"),
             FittedRowView("bvals_preproc", "Preprocessed bvals", "", "missing", "no file chosen"),
@@ -1312,6 +1323,38 @@ class TestFittedRowViews:
             FittedRowView("V1", "V1 map", str(folder / "scan7_V1.nii.gz"), "found"),
             FittedRowView("warp", "Registration warp", str(warp), "found"),
             FittedRowView("brain_mask", "Brain mask", "", "note", "optional"),
+            *(
+                FittedRowView(role, label, "", "not_read", "not needed with a warp")
+                for role, label in (
+                    ("dwi_preproc", "Preprocessed DWI"),
+                    ("bvecs_preproc", "Preprocessed bvecs"),
+                    ("bvals_preproc", "Preprocessed bvals"),
+                )
+            ),
+        ]
+
+    def test_a_row_the_run_does_not_read_says_so_whatever_it_holds(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
+        rows = pick_fitted_file(_discovered(folder), "dwi_preproc", "/maps/dwi.nii.gz")
+
+        views = self._views(_fitted_form(folder, alps_method="ALPS-LAB", fitted_rows=rows))
+
+        dwi = next(v for v in views if v.role == "dwi_preproc")
+        assert (dwi.path, dwi.status, dwi.detail) == (
+            "/maps/dwi.nii.gz",
+            "not_read",
+            "not needed with a warp",
+        )
+
+    def test_while_the_warp_is_ambiguous_the_registration_rows_wait_on_it(self, tmp_path):
+        folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
+        (folder / "registration" / "other_jhu2subject_warp_coef.nii.gz").write_bytes(b"")
+
+        views = self._views(_fitted_form(folder, alps_method="ALPS-LAB"))
+
+        assert [(v.role, v.status, v.detail) for v in views[-4:]] == [
+            (role, "not_read", "waiting on the warp")
+            for role in ("brain_mask", "dwi_preproc", "bvecs_preproc", "bvals_preproc")
         ]
 
     def test_a_hand_picked_row_says_so(self, tmp_path):
@@ -1338,7 +1381,7 @@ class TestFittedRowViews:
                 "more than one match (other_FA.nii.gz, scan7_FA.nii.gz): "
                 "narrow the name pattern or pick one by hand",
             ),
-            ("", "missing", "no *_tensor.nii.gz in the fitted-maps folder"),
+            ("", "missing", "no *_tensor.nii.gz in the folder"),
         ]
 
     def test_an_ambiguous_brain_mask_is_a_note_and_does_not_block(self, tmp_path):
@@ -1347,7 +1390,7 @@ class TestFittedRowViews:
             (folder / "registration" / f"{name}_brain_mask.nii.gz").write_bytes(b"")
         form = _fitted_form(folder, alps_method="ALPS-LAB")
 
-        mask = self._views(form)[-1]
+        mask = next(v for v in self._views(form) if v.role == "brain_mask")
 
         assert (mask.role, mask.status) == ("brain_mask", "note")
         assert mask.detail == (

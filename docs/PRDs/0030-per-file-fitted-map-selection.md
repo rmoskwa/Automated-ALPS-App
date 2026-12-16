@@ -50,6 +50,9 @@ All other PRD 0028 decisions stand.
    the brain-mask row shows and is optional and the preprocessed rows are hidden. Without a
    warp, the preprocessed rows show and are required, and there is no mask row (a
    user-supplied mask without a warp stays out of scope).
+   *Amended 2026-12-16:* the warp, mask and preprocessed rows now show always, and the ones
+   the run does not read are greyed out with the reason, so choosing or clearing a warp
+   never adds or removes a row. What the run reads is unchanged.
 
 ### Engine
 

@@ -302,10 +302,13 @@ The typed protocol a background worker sends to a front end. Produced in `proces
     for the session and changes them only through `merge_discovery` (after the engine
     searched the fitted-maps folder), `pick_fitted_file` and `clear_fitted_row`:
     rows picked by hand win, discovery fills the rest, and clearing a row hands it
-    back to discovery. `visible_fitted_roles` is the engine's `run_roles` asked with
+    back to discovery. `read_fitted_roles` is the engine's `run_roles` asked with
     the form's ALPS method and whether the warp row holds a file; `fitted_inputs`
-    (what `build_batch_state` puts in the batch config) is the visible rows' paths,
-    so a hidden row is kept but never read. The subject list is
+    (what `build_batch_state` puts in the batch config) is those rows' paths.
+    `visible_fitted_roles` is wider: the maps the ALPS method reads and every
+    registration row, so choosing or clearing a warp never adds or removes a row.
+    A row shown but not read is drawn greyed out (`NOT_READ`), its path kept but
+    never read. The subject list is
     `fitted_subjects(form_state)`: the FA row's directory, named by the ID-depth
     rule. A **FittedStart** the adapter passes in, like `missing_tools`, carries the
     engine's inspection of those fitted inputs and its output-refusal answer. Each

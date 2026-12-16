@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -74,6 +75,7 @@ from ..processing.fitted_maps import (
     check_fitted_run,
     discover_fitted_inputs,
     inspect_fitted_inputs,
+    map_roles,
     output_enters_fitted_inputs,
 )
 from ..processing.messages import Log
@@ -102,6 +104,7 @@ from .form_model import (
     NAV_NONE,
     NAV_ROI,
     NAV_SYNB0,
+    NOT_READ,
     ROI_EDITOR_START_SIZES,
     ROLE_LABELS,
     Blocker,
@@ -181,8 +184,47 @@ _FITTED_ROW_STYLES = {
     MISSING: ("&#9675;", _STRIP_TODO_COLOR),
     AMBIGUOUS: ("&#9675;", _STRIP_TODO_COLOR),
     CHECK_PROBLEM: ("&#9675;", _STRIP_TODO_COLOR),
-    CHECK_NOTE: ("&nbsp;&nbsp;", _STRIP_RUNNING_COLOR),
+    CHECK_NOTE: ("", _STRIP_RUNNING_COLOR),
+    NOT_READ: ("", "gray"),
 }
+
+# Where a fitted-input row says its status. An empty row the run reads says why
+# in its own file field, as the placeholder; a row that needs a decision opens
+# a line beneath itself; every other row uses the status column.
+_FITTED_STATUS_IN_FIELD = (MISSING, CHECK_NOTE)
+_FITTED_STATUS_BENEATH = (AMBIGUOUS, CHECK_PROBLEM)
+
+# The fitted-input table's columns. A rule (``_FITTED_COL_RULE``) runs the full
+# height between the two halves of a row: left of it is how the fitted-maps
+# folder is searched, right of it is the file the run reads.
+(
+    _FITTED_COL_LABEL,
+    _FITTED_COL_PATTERN,
+    _FITTED_COL_RULE,
+    _FITTED_COL_FILE,
+    _FITTED_COL_BROWSE,
+    _FITTED_COL_CLEAR,
+    _FITTED_COL_STATUS,
+) = range(7)
+_FITTED_PATTERN_WIDTH = 210
+_FITTED_STATUS_WIDTH = 150
+# One height for every row, whatever its status says.
+_FITTED_ROW_HEIGHT = 26
+
+# The two sections of the fitted-input table: (title, hint, the roles in it).
+_FITTED_MAP_ROLES = map_roles(METHOD_BOTH)
+_FITTED_SECTIONS = (
+    (
+        "Maps",
+        "Tensor in MRtrix component order (D11, D22, D33, D12, D13, D23), not FSL dtifit order.",
+        _FITTED_MAP_ROLES,
+    ),
+    (
+        "Registration",
+        "Without a warp, registration runs from the preprocessed DWI, bvecs and bvals.",
+        tuple(role for role in ROLES if role not in _FITTED_MAP_ROLES),
+    ),
+)
 
 # Console-tree status tag -> foreground colour, mirroring the Tk viewer's
 # ``tag_configure`` map (Decision 8).
@@ -275,13 +317,30 @@ class _SegmentedChoice(QWidget):
 
 @dataclass(frozen=True)
 class _FittedRowWidgets:
-    """The widgets of one fitted-input row on Data Input."""
+    """
+    The widgets of one fitted-input row on Data Input.
 
-    container: QWidget
+    ``status`` is the status column's cell and ``detail`` the line beneath the
+    row, hidden unless the row needs a decision.
+    """
+
+    label: QLabel
     pattern: QLineEdit
     edit: QLineEdit
-    marker: QLabel
+    browse: QPushButton
+    clear: QPushButton
+    status: QLabel
     detail: QLabel
+
+    @property
+    def row(self) -> tuple[QWidget, ...]:
+        """The row's own line: shown or hidden, and greyed out, together."""
+        return (self.label, self.pattern, self.edit, self.browse, self.clear, self.status)
+
+    @property
+    def inputs(self) -> tuple[QWidget, ...]:
+        """What is greyed out while the run does not read the row."""
+        return (self.label, self.pattern, self.edit, self.browse, self.clear)
 
 
 def _typed_path(text: str) -> str:
@@ -987,17 +1046,10 @@ class DTIALPSApplication(QMainWindow):
         box = QVBoxLayout(group)
 
         instructions = QLabel(
-            "Browse to one subject's folder of DTI-fitting output to fill the rows below, "
-            "each by its name pattern (*_FA.nii.gz, *_tensor.nii.gz, ...), or pick any file "
-            "by hand with its own Browse. Edit a pattern when your files are named another "
-            "way (*_fractional.nii.gz, dti_FA.nii); patterns are remembered between "
-            "launches. A file picked by hand is kept when the folder or its pattern "
-            "changes; Clear empties a row until the next folder Browse or Re-check. "
-            "The tensor must be in MRtrix component order (D11, D22, D33, D12, D13, D23); "
-            "FSL dtifit order is not read. With a registration warp, registration is "
-            "skipped; without one (clear the row to drop it) registration runs, and needs "
-            "the preprocessed DWI, bvecs and bvals. Every file is only read: results go to "
-            "the output directory."
+            "Choose one subject's folder of DTI-fitting output, and each row below takes "
+            "the file that matches its name pattern. Edit a pattern when your files are "
+            "named another way, or pick any file by hand. Every file is only read; results "
+            "go to the output directory."
         )
         instructions.setWordWrap(True)
         box.addWidget(instructions)
@@ -1034,72 +1086,121 @@ class DTIALPSApplication(QMainWindow):
         id_row.addWidget(self.fitted_id_depth_spin)
         box.addLayout(id_row)
 
-        reset = QLabel('<a href="#">Reset patterns to defaults</a>')
-        reset.setToolTip("Put every row's name pattern back to the pipeline's own file name.")
-        reset.setContentsMargins(146, 0, 0, 0)
-        reset.linkActivated.connect(lambda _: self._set_fitted_patterns(dict(DEFAULT_PATTERNS)))
-        box.addWidget(reset)
+        box.addWidget(_hline())
 
-        # Every role's row is built once; ``_refresh_fitted_panel`` shows the
-        # ones the run reads. They scroll, since ALPS-PAS without a warp shows ten.
+        # One grid for every row, so the columns line up. Every role's row is
+        # built once and keeps its place; ``_refresh_fitted_panel`` hides only
+        # the maps the ALPS method does not read, and greys out the rest of
+        # what the run does not read. The grid scrolls when the window is short.
         rows = QWidget()
-        rows_layout = QVBoxLayout(rows)
-        rows_layout.setContentsMargins(0, 0, 0, 0)
-        rows_layout.setSpacing(4)
-        for role in ROLES:
-            rows_layout.addWidget(self._build_fitted_row(role))
-        rows_layout.addStretch()
+        grid = QGridLayout(rows)
+        grid.setContentsMargins(0, 0, 6, 0)
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(0)
+        grid.setColumnStretch(_FITTED_COL_FILE, 1)
+        grid.setColumnMinimumWidth(_FITTED_COL_RULE, 17)
+
+        heading = QHBoxLayout()
+        heading.addWidget(_column_heading("Name pattern"))
+        heading.addStretch()
+        reset = QLabel('<a href="#">Reset to defaults</a>')
+        reset.setToolTip("Put every row's name pattern back to the pipeline's own file name.")
+        reset.linkActivated.connect(lambda _: self._set_fitted_patterns(dict(DEFAULT_PATTERNS)))
+        heading.addWidget(reset)
+        grid.addLayout(heading, 0, _FITTED_COL_PATTERN)
+        grid.addWidget(_column_heading("File the run reads"), 0, _FITTED_COL_FILE)
+        grid.addWidget(_column_heading("Status"), 0, _FITTED_COL_STATUS)
+        grid.setRowMinimumHeight(0, 22)
+
+        grid_row = 1
+        for title, hint, roles in _FITTED_SECTIONS:
+            section = QLabel(f"<b>{title}</b>")
+            grid.addWidget(section, grid_row, _FITTED_COL_LABEL, 1, 2, Qt.AlignBottom)
+            hint_label = QLabel(hint)
+            hint_label.setWordWrap(True)
+            hint_label.setStyleSheet("color: gray;")
+            grid.addWidget(
+                hint_label,
+                grid_row,
+                _FITTED_COL_FILE,
+                1,
+                _FITTED_COL_STATUS - _FITTED_COL_FILE + 1,
+                Qt.AlignBottom,
+            )
+            grid.setRowMinimumHeight(grid_row, 26)
+            grid_row += 1
+            for role in roles:
+                self._build_fitted_row(grid, grid_row, role)
+                grid_row += 2
+        grid.setRowStretch(grid_row, 1)
+
+        rule = QFrame()
+        rule.setFrameShape(QFrame.VLine)
+        rule.setFrameShadow(QFrame.Sunken)
+        grid.addWidget(rule, 0, _FITTED_COL_RULE, grid_row, 1, Qt.AlignHCenter)
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.NoFrame)
+        # The group's own background shows through: the table is part of the
+        # group, not a panel inside it.
         scroll.setWidget(rows)
+        scroll.viewport().setAutoFillBackground(False)
+        rows.setAutoFillBackground(False)
         box.addWidget(scroll, stretch=1)
         return group
 
-    def _build_fitted_row(self, role: str) -> QWidget:
-        """One role's row: label, name pattern, path, Browse, Clear, status; detail beneath."""
-        container = QWidget()
-        outer = QVBoxLayout(container)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(1)
+    def _build_fitted_row(self, grid: QGridLayout, grid_row: int, role: str) -> None:
+        """
+        One role's row in the fitted-input table, and the detail line beneath it.
 
-        line = QHBoxLayout()
-        label = QLabel(f"{ROLE_LABELS[role]}:")
-        label.setFixedWidth(140)
-        line.addWidget(label)
+        Left of the rule: the role and the name pattern that finds its file in
+        the folder. Right of it: the file itself, with Browse, Clear and status.
+        """
+        label = QLabel(ROLE_LABELS[role])
+        # The row's height rides on a widget, so a hidden row gives its space up.
+        label.setFixedHeight(_FITTED_ROW_HEIGHT)
+        grid.addWidget(label, grid_row, _FITTED_COL_LABEL)
         pattern = QLineEdit(self.fitted_patterns[role])
-        pattern.setFixedWidth(230)
+        pattern.setFixedWidth(_FITTED_PATTERN_WIDTH)
         pattern.setPlaceholderText(DEFAULT_PATTERNS[role])
         pattern.setToolTip(
             "Name pattern: the file name looked for in the fitted-maps folder, as a glob "
-            "relative to it (* matches anything). Emptied, it goes back to its default."
+            "relative to it (* matches anything). Emptied, it goes back to its default. "
+            "Patterns are remembered between launches."
         )
         pattern.editingFinished.connect(lambda r=role: self._on_fitted_pattern_edited(r))
-        line.addWidget(pattern)
+        grid.addWidget(pattern, grid_row, _FITTED_COL_PATTERN)
         edit = QLineEdit()
         edit.editingFinished.connect(lambda r=role: self._on_fitted_path_edited(r))
-        line.addWidget(edit, stretch=1)
+        grid.addWidget(edit, grid_row, _FITTED_COL_FILE)
         browse = QPushButton("Browse...")
-        browse.setToolTip("Pick this one file by hand.")
+        browse.setToolTip(
+            "Pick this one file by hand. It is kept when the folder or the name pattern changes."
+        )
         browse.clicked.connect(lambda _=False, r=role: self._browse_fitted_file(r))
-        line.addWidget(browse)
+        grid.addWidget(browse, grid_row, _FITTED_COL_BROWSE)
         clear = QPushButton("Clear")
         clear.setToolTip("Empty this row. The next folder Browse or Re-check may fill it again.")
         clear.clicked.connect(lambda _=False, r=role: self._clear_fitted_row(r))
-        line.addWidget(clear)
-        marker = QLabel()
-        marker.setTextFormat(Qt.RichText)
-        marker.setFixedWidth(130)
-        line.addWidget(marker)
-        outer.addLayout(line)
+        clear.setFixedWidth(60)
+        grid.addWidget(clear, grid_row, _FITTED_COL_CLEAR)
+        status = QLabel()
+        status.setTextFormat(Qt.RichText)
+        status.setFixedWidth(_FITTED_STATUS_WIDTH)
+        grid.addWidget(status, grid_row, _FITTED_COL_STATUS)
 
         detail = QLabel()
         detail.setWordWrap(True)
-        detail.setContentsMargins(146, 0, 0, 0)
-        outer.addWidget(detail)
+        detail.setContentsMargins(0, 0, 0, 6)
+        detail.setVisible(False)
+        grid.addWidget(
+            detail, grid_row + 1, _FITTED_COL_FILE, 1, _FITTED_COL_STATUS - _FITTED_COL_FILE + 1
+        )
 
-        self.fitted_row_widgets[role] = _FittedRowWidgets(container, pattern, edit, marker, detail)
-        return container
+        self.fitted_row_widgets[role] = _FittedRowWidgets(
+            label, pattern, edit, browse, clear, status, detail
+        )
 
     def _fitted_row_path(self, role: str) -> str:
         return next(row.path for row in self.fitted_rows if row.role == role)
@@ -1228,18 +1329,27 @@ class DTIALPSApplication(QMainWindow):
         views = {view.role: view for view in fitted_row_views(form_state, fitted)}
         for role, widgets in self.fitted_row_widgets.items():
             view = views.get(role)
-            widgets.container.setVisible(view is not None)
+            for widget in widgets.row:
+                widget.setVisible(view is not None)
             if view is None:
+                widgets.detail.setVisible(False)
                 continue
+            for widget in widgets.inputs:
+                widget.setEnabled(view.status != NOT_READ)
             if widgets.edit.text() != view.path:
                 widgets.edit.setText(view.path)
+            in_field = view.status in _FITTED_STATUS_IN_FIELD
+            beneath = view.status in _FITTED_STATUS_BENEATH
             marker, color = _FITTED_ROW_STYLES[view.status]
-            found = view.status == FOUND
-            widgets.marker.setText(f"{marker} {html.escape(view.detail) if found else ''}")
-            widgets.marker.setStyleSheet(f"color: {color};")
-            widgets.detail.setText("" if found else view.detail)
+            in_column = "" if in_field or beneath else html.escape(view.detail)
+            widgets.status.setText(f"{marker} {in_column}".strip())
+            widgets.status.setStyleSheet(f"color: {color};")
+            placeholder = view.detail[:1].upper() + view.detail[1:] if in_field else ""
+            widgets.edit.setPlaceholderText(placeholder)
+            widgets.edit.setToolTip(placeholder)
+            widgets.detail.setText(view.detail if beneath else "")
             widgets.detail.setStyleSheet(f"color: {color};")
-            widgets.detail.setVisible(not found and bool(view.detail))
+            widgets.detail.setVisible(beneath)
 
     # --- Data-input handlers --------------------------------------------- #
     def _on_pe_auto_change(self):
@@ -3063,10 +3173,15 @@ def _bold(label: QLabel) -> QLabel:
     return label
 
 
+def _column_heading(text: str) -> QLabel:
+    """A table column's heading: muted, so it reads as a caption, not a value."""
+    label = QLabel(text)
+    label.setStyleSheet("color: gray;")
+    return label
+
+
 def _hline() -> QWidget:
     """A horizontal separator line."""
-    from PySide6.QtWidgets import QFrame
-
     line = QFrame()
     line.setFrameShape(QFrame.HLine)
     line.setFrameShadow(QFrame.Sunken)

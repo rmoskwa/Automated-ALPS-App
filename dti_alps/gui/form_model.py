@@ -57,7 +57,7 @@ from ..processing.fitted_maps import (
     map_roles,
     run_roles,
 )
-from ..processing.results_layout import DEFAULT_SPHERE_RADIUS
+from ..processing.results_layout import DEFAULT_SPHERE_RADIUS, METHOD_BOTH
 from ..processing.state import BatchConfig, BatchState, OutputConfig
 from ..processing.validators import is_readout_valid, resolve_readout_time
 from . import config
@@ -427,9 +427,9 @@ def _fitted_row(form_state: FormState, role: str) -> FittedRow:
     return next(row for row in form_state.fitted_rows if row.role == role)
 
 
-def visible_fitted_roles(form_state: FormState) -> tuple[str, ...]:
+def read_fitted_roles(form_state: FormState) -> tuple[str, ...]:
     """
-    The roles whose rows Data Input shows, in order: the ones the run reads.
+    The roles the run reads, in order.
 
     The engine's rule (:func:`~dti_alps.processing.fitted_maps.run_roles`),
     asked with the form's ALPS method and whether the warp row holds a file.
@@ -443,14 +443,29 @@ def visible_fitted_roles(form_state: FormState) -> tuple[str, ...]:
     return run_roles(form_state.alps_method, bool(warp.path))
 
 
+def visible_fitted_roles(form_state: FormState) -> tuple[str, ...]:
+    """
+    The roles whose rows Data Input shows, in order.
+
+    The maps the form's ALPS method reads, then every registration row: the
+    warp, the brain mask and the preprocessed DWI and gradients. The
+    registration rows stay put whichever way the warp row goes, so choosing or
+    clearing a warp never adds or removes a row; the ones the run does not
+    read (:func:`read_fitted_roles`) are drawn as :data:`NOT_READ`.
+    """
+    maps = map_roles(form_state.alps_method)
+    every_map = map_roles(METHOD_BOTH)
+    return tuple(role for role in ROLES if role in maps or role not in every_map)
+
+
 def fitted_inputs(form_state: FormState) -> dict[str, str]:
     """
-    The fitted inputs the run would take: role -> path, from the visible rows.
+    The fitted inputs the run would take: role -> path, from the rows it reads.
 
-    A hidden row keeps its path for the session but is not the run's input, so
-    its directory is not held against the output folder either.
+    A row the run does not read keeps its path for the session but is not the
+    run's input, so its directory is not held against the output folder either.
     """
-    paths = {role: _fitted_row(form_state, role).path for role in visible_fitted_roles(form_state)}
+    paths = {role: _fitted_row(form_state, role).path for role in read_fitted_roles(form_state)}
     return {role: path for role, path in paths.items() if path}
 
 
@@ -490,9 +505,11 @@ def hidden_pages(form_state: FormState) -> frozenset[str]:
 
 
 # The row statuses the engine's discovery has no word for: a failed header
-# check, and a row that is empty without holding the run up.
+# check, a row that is empty without holding the run up, and a row that is
+# shown but that the run does not read.
 CHECK_PROBLEM = "problem"
 CHECK_NOTE = "note"
+NOT_READ = "not_read"
 
 #: What each role's row is called on Data Input and in the readiness strip.
 ROLE_LABELS: dict[str, str] = {
@@ -517,8 +534,9 @@ class FittedRowView:
     One visible fitted-input row of Data Input, ready to draw.
 
     ``status`` is the engine's ``FOUND``, ``MISSING`` or ``AMBIGUOUS``, or
-    :data:`CHECK_PROBLEM` or :data:`CHECK_NOTE`. The adapter picks the marker
-    and colour from it; the wording (``label``, ``detail``) is here.
+    :data:`CHECK_PROBLEM`, :data:`CHECK_NOTE` or :data:`NOT_READ`. The adapter
+    picks the marker and colour from it, and greys a ``NOT_READ`` row out; the
+    wording (``label``, ``detail``) is here.
     """
 
     role: str
@@ -533,24 +551,39 @@ def _match_names(row: FittedRow) -> str:
     return ", ".join(os.path.basename(m) for m in row.matches)
 
 
+def _not_read_reason(form_state: FormState, role: str) -> str:
+    """Why the run does not read ``role``'s row, in the row's own words."""
+    warp = _fitted_row(form_state, WARP)
+    if warp.matches and not warp.path:
+        return "waiting on the warp"
+    if role == BRAIN_MASK:
+        return "not used without a warp"
+    return "not needed with a warp"
+
+
 def fitted_row_views(
     form_state: FormState, fitted: FittedStart | None = None
 ) -> list[FittedRowView]:
     """
     The fitted-input rows Data Input shows, in order, each with its status.
 
-    A row with a file is ``FOUND`` (saying so when it was picked by hand), or
-    :data:`CHECK_PROBLEM` with every failed header check of that file. An empty
-    row is ``AMBIGUOUS`` with its matches, ``MISSING`` when the run requires
-    it, or a :data:`CHECK_NOTE` when the run goes ahead without it.
+    A row the run does not read is :data:`NOT_READ`, saying why, whatever it
+    holds. Of the others, a row with a file is ``FOUND`` (saying so when it was
+    picked by hand), or :data:`CHECK_PROBLEM` with every failed header check of
+    that file. An empty row is ``AMBIGUOUS`` with its matches, ``MISSING`` when
+    the run requires it, or a :data:`CHECK_NOTE` when the run goes ahead
+    without it.
     """
     fitted = fitted or FittedStart()
     searched = bool(form_state.fitted_dir_raw)
+    read = read_fitted_roles(form_state)
 
     def view(role: str) -> FittedRowView:
         row = _fitted_row(form_state, role)
         problems = [p.message for p in fitted.inspection.header_problems if p.path == row.path]
-        if row.path and problems:
+        if role not in read:
+            status, detail = NOT_READ, _not_read_reason(form_state, role)
+        elif row.path and problems:
             status, detail = CHECK_PROBLEM, "; ".join(problems)
         elif row.path:
             status, detail = FOUND, "picked by hand" if row.picked else ""
@@ -571,7 +604,7 @@ def fitted_row_views(
         elif searched:
             status, detail = (
                 MISSING,
-                f"no {form_state.fitted_patterns[role]} in the fitted-maps folder",
+                f"no {form_state.fitted_patterns[role]} in the folder",
             )
         else:
             status, detail = MISSING, "no file chosen"
@@ -756,7 +789,7 @@ def _fitted_input_blockers(form_state: FormState, fitted: FittedStart) -> list[B
     assumed absent while there are two). Before anything is chosen at all the
     rows collapse to one, like "No subjects added".
     """
-    rows = [_fitted_row(form_state, role) for role in visible_fitted_roles(form_state)]
+    rows = [_fitted_row(form_state, role) for role in read_fitted_roles(form_state)]
     if not form_state.fitted_dir_raw and not any(row.path or row.matches for row in rows):
         return [Blocker("No fitted inputs chosen", NAV_DATA_INPUT)]
 
