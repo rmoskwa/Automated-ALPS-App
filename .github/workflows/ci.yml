@@ -71,7 +71,7 @@ jobs:
           sed '/^  # Smoke run only$/,$d' tests/tool-environment.yml > "$RUNNER_TEMP/golden-environment.yml"
       # FSL is installed here at run time, from the pinned file, and cached.
       # The file pins the Python version too.
-      - uses: mamba-org/setup-micromamba@v2
+      - uses: mamba-org/setup-micromamba@v3
         # An uncached build takes a couple of minutes; when FSL's channel is
         # down, fail soon instead of retrying for the length of the job.
         timeout-minutes: 8
@@ -87,7 +87,7 @@ jobs:
             remote_connect_timeout_secs: 20
             remote_read_timeout_secs: 60
       - name: Cache reference data
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .test-data
           key: test-data-${{ hashFiles('tests/reference_data/__init__.py') }}

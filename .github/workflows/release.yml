@@ -37,7 +37,7 @@ jobs:
         run: packaging/build-appimage.sh "${GITHUB_REF_NAME}"
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: dist/*.AppImage
           generate_release_notes: true
