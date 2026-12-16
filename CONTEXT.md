@@ -176,9 +176,13 @@ The artifact the engine writes and the viewer/reports read. Owned by
     field at all). The paths are resolved before the run; the engine never globs
     during one. `ROLES` is the fixed, ordered role list
     and `DEFAULT_PATTERNS` each role's default name pattern.
-    `discover_fitted_inputs(folder, alps_method, patterns)` is the only function
-    that globs: it reads names and reports each role found, missing or ambiguous,
-    and its `paths` are the mapping a front end passes on.
+    `discover_fitted_inputs(folder, alps_method, patterns)` reads names and reports
+    each role found, missing or ambiguous, and its `paths` are the mapping a front
+    end passes on. `expand_fitted_folders(folder, patterns)` turns a picked folder
+    into the fitted-maps folders it stands for: the folder itself when the FA
+    pattern matches in it, otherwise every folder directly inside it, matching or
+    not (and the folder itself when there is none inside). These two are the only
+    code that globs.
     `inspect_fitted_inputs(inputs, alps_method)`, `check_fitted_run(config, subject)`
     (the refusal before anything is written) and `import_fitted_maps` work from the
     mapping alone. `check_fitted_subjects(config, subjects)` is what the batch route
@@ -319,11 +323,11 @@ The typed protocol a background worker sends to a front end. Produced in `proces
       `NAV_ROI`, `NAV_OUTPUT_SETUP`) naming *where to send the user* without importing a widget;
       the adapter maps each to its page. `NAV_NONE` means no page fixes it, so the row
       is plain text, not a link.
-  - **Start point in the form** — `FormState.start_from` plus `fitted_rows`: one
+  - **Start point in the form** — `FormState.start_from`, `fitted_folders` and `fitted_rows`: one
     **FittedRow** per role (its path, whether it was **picked by hand** or
     discovered, and the matches of an ambiguous discovery). The adapter holds the rows
     for the session and changes them only through `merge_discovery` (after the engine
-    searched the fitted-maps folder), `pick_fitted_file` and `clear_fitted_row`:
+    searched a fitted-maps folder), `pick_fitted_file` and `clear_fitted_row`:
     rows picked by hand win, discovery fills the rest, and clearing a row hands it
     back to discovery. `FormState.reuse_warp` is **warp reuse**: the fitted-maps
     panel's "Reuse each folder's registration warp" checkbox, off on every
@@ -336,14 +340,32 @@ The typed protocol a background worker sends to a front end. Produced in `proces
     registration row, so toggling warp reuse never adds or removes a row.
     A row shown but not read is drawn greyed out (`NOT_READ`), its path kept but
     never read: the warp and brain mask with warp reuse off, the preprocessed
-    DWI and gradients with it on. The subject list is
-    `fitted_subjects(form_state)`: the FA row's directory, named by the ID-depth
-    rule and carrying the fitted inputs. A **FittedStart** the adapter passes in, like `missing_tools`, carries the
-    engine's inspection of those fitted inputs and its output-refusal answer. Each
-    missing or ambiguous role and each failed header check is its own Blocker
-    targeting Data Input, a warp that is to be reused and is not there among
-    them ("No registration warp to reuse"); conditions of stages that will not run (readout, reverse
-    PE, synB0 folder) never block. `fitted_row_views`, `hidden_pages` and
+    DWI and gradients with it on.
+    `FormState.fitted_folders` is the **fitted folder list**: one **FittedFolder**
+    per listed fitted-maps folder (its path and the engine's discovery and
+    inspection of it, which the adapter passes in and renews on an Add, Re-check,
+    a pattern edit, an ALPS-method change and a warp-reuse toggle). The adapter
+    holds the list for the session, beside the raw subject list and independent
+    of it; neither is saved. `add_fitted_folders` decides an Add (a folder
+    already listed is ignored; one that would make the list two or more while a
+    row is picked by hand is refused, with the wording), `remove_fitted_folders`
+    a removal, and `rows_for_folders` keeps the rows showing the first folder.
+    With **at most one** folder the rows are the run's input, as before:
+    `fitted_subjects(form_state)` is the FA row's directory, named by the ID-depth
+    rule and carrying the rows' fitted inputs; a **FittedStart** the adapter
+    passes in, like `missing_tools`, carries the engine's inspection of them and
+    its output-refusal answer; and each missing or ambiguous role and each failed
+    header check is its own Blocker targeting Data Input, a warp that is to be
+    reused and is not there among them ("No registration warp to reuse"). With
+    **two or more** (`has_several_folders`) the list is the input:
+    `fitted_subjects` is one subject per folder, issue or not, named by the folder
+    under the ID-depth rule and carrying `fitted_folder_inputs` (what its
+    discovery found of the roles read); the rows are read-only
+    (`can_pick_fitted_by_hand`); and every folder issue collapses into the one
+    Blocker "N folders have issues", the ready text counting the subjects.
+    `fitted_folder_views` is the list's rows (Subject ID, folder, and a binary
+    status, "OK" or "Issue"). Conditions of stages that will not run (readout,
+    reverse PE, synB0 folder) never block. `fitted_row_views`, `hidden_pages` and
     `preflight_query` are the other decisions the adapter delegates. The selector
     is never persisted: the app opens on raw DWI every launch.
     `FormState.fitted_patterns` is each role's name pattern, changed only through
