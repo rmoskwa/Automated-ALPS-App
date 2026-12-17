@@ -52,8 +52,9 @@ role grid its full height, and staging moved to Output Setup.
    *"No subjects yet. Use Add Folder… to add a folder of DWI data: each run needs a .nii.gz
    image with matching .bvec and .bval files."* Text only — no second Add button.
 4. **Button row:** `[Add Folder…] [Remove Selected] [Set Reverse PE Image…]  gap  [Clear All]
-   … ID depth [n]`. Remove and Set Reverse PE are enabled only with a selection; Clear All
-   only with at least one row. A row's right-click menu offers Remove and Set Reverse PE
+   … ID depth [n]`. Remove is enabled only with a selection; Set Reverse PE with a selection
+   or when the list holds a single subject, which it then applies to (the existing lone-subject
+   fallback); Clear All only with at least one row. A row's right-click menu offers Remove and Set Reverse PE
    Image.
 5. **Subject ID hint.** A live line left of the ID-depth spinner, the raw twin of the fitted
    panel's "Subject ID: …" line. With subjects: *"Subject ID: last N folder name(s), e.g.
@@ -69,7 +70,7 @@ role grid its full height, and staging moved to Output Setup.
                     ☐ Use synB0-DISCO outputs instead of dwifslpreproc
    ```
 
-   Readout time becomes a `QDoubleSpinBox` (suffix " s", 4 decimals, positive range). It still
+   Readout time becomes a `QDoubleSpinBox` (suffix " s", 4 decimals, 0.0001–1.0 s). It still
    reaches `FormState.readout_raw` as text, so `form_model` and `is_readout_valid` are
    unchanged and remain the backstop. The synB0 description becomes the checkbox's own text.
    Labels stay Title Case, as everywhere else in the app.
