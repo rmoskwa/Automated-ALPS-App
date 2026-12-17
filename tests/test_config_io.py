@@ -56,6 +56,7 @@ def _all_non_default_config() -> BatchConfig:
         ),
         output_config=OutputConfig(denoised_dwi=False, tensor=False, log_file=False),
         start_from="fitted",
+        tensor_order="fsl",
         # Run placement -- must NOT survive a round trip through the file.
         output_dir="/home/someone/scratch/out",
         staging_enabled=True,
@@ -79,6 +80,13 @@ class TestExhaustiveness:
     def test_partition_is_disjoint(self):
         assert not (PROTOCOL_FIELDS & RUN_FIELDS)
 
+    def test_the_fixture_moves_every_protocol_field_off_its_default(self):
+        """Otherwise the round trip below cannot tell a dropped field from a default."""
+        default, fixture = BatchConfig(), _all_non_default_config()
+
+        for name in sorted(PROTOCOL_FIELDS):
+            assert getattr(fixture, name) != getattr(default, name), name
+
 
 class TestRoundTrip:
     """Guard 2: ``read_protocol(write_protocol(cfg))`` recovers the protocol."""
@@ -92,18 +100,6 @@ class TestRoundTrip:
 
         for name in sorted(PROTOCOL_FIELDS):
             assert getattr(restored, name) == getattr(original, name), name
-
-    def test_nested_dataclasses_come_back_as_dataclasses(self, tmp_path):
-        """Left as dicts, every downstream attribute access would fail."""
-        path = tmp_path / "protocol.json"
-        write_protocol(path, _all_non_default_config())
-
-        restored = read_protocol(path)
-
-        assert isinstance(restored.adaptive_search, AdaptiveSearchConfig)
-        assert isinstance(restored.output_config, OutputConfig)
-        assert restored.adaptive_search.search_x == 4
-        assert restored.output_config.log_file is False
 
 
 class TestPlacementIsNotSerialized:
@@ -121,15 +117,6 @@ class TestPlacementIsNotSerialized:
         for name in RUN_FIELDS:
             assert name not in document
         assert "/home/someone" not in path.read_text()
-
-    def test_the_configuration_has_nowhere_to_carry_fitted_inputs(self, tmp_path):
-        """Each subject carries its own, so no protocol file or hash can hold one."""
-        path = tmp_path / "protocol.json"
-        write_protocol(path, BatchConfig(start_from="fitted"))
-
-        assert json.loads(path.read_text())["start_from"] == "fitted"
-        assert "fitted_inputs" not in path.read_text()
-        assert "fitted_inputs" not in {f.name for f in fields(BatchConfig)}
 
     def test_a_file_carrying_fitted_inputs_is_refused_as_run_placement(self, tmp_path):
         path = tmp_path / "protocol.json"
@@ -291,12 +278,6 @@ class TestRoiShapesAreValidated:
         with pytest.raises(ProtocolError, match="tensor_order"):
             read_protocol(path)
 
-    def test_tensor_order_round_trips(self, tmp_path):
-        path = tmp_path / "protocol.json"
-        write_protocol(path, BatchConfig(start_from="fitted", tensor_order="fsl"))
-
-        assert read_protocol(path).tensor_order == "fsl"
-
     def test_roi_shapes_must_be_a_list(self, tmp_path):
         with pytest.raises(ProtocolError, match="roi_shapes"):
             self._read(tmp_path, {"type": "sphere", "radius": 2.5})
@@ -348,12 +329,6 @@ class TestVersioning:
 
         assert json.loads(path.read_text())[VERSION_KEY] == PROTOCOL_VERSION
 
-    def test_version_is_not_mistaken_for_an_unknown_key(self, tmp_path):
-        path = tmp_path / "protocol.json"
-        write_protocol(path, BatchConfig())
-
-        read_protocol(path)  # does not raise
-
     def test_version_is_not_a_batch_config_field(self):
         assert VERSION_KEY not in {f.name for f in fields(BatchConfig)}
 
@@ -381,16 +356,6 @@ class TestProtocolHash:
 
         assert protocol_hash(before) != protocol_hash(after)
 
-    def test_where_the_run_starts_changes_the_hash(self):
-        assert protocol_hash(BatchConfig(start_from="raw")) != protocol_hash(
-            BatchConfig(start_from="fitted")
-        )
-
-    def test_the_tensor_order_changes_the_hash(self):
-        assert protocol_hash(BatchConfig(tensor_order="mrtrix")) != protocol_hash(
-            BatchConfig(tensor_order="fsl")
-        )
-
     def test_hash_survives_the_file_round_trip(self, tmp_path):
         path = tmp_path / "protocol.json"
         original = _all_non_default_config()
@@ -410,9 +375,6 @@ class TestProtocolDict:
 
     def test_contains_exactly_the_protocol_fields(self):
         assert set(protocol_dict(BatchConfig())) == set(PROTOCOL_FIELDS)
-
-    def test_is_json_serializable(self):
-        json.dumps(protocol_dict(_all_non_default_config()))
 
     def test_keys_are_sorted(self):
         keys = list(protocol_dict(_all_non_default_config()))

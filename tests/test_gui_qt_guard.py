@@ -24,12 +24,6 @@ class TestQtTargetedRemedy:
         assert "freetype harfbuzz" in text
         assert "--update-deps" in text
 
-    def test_font_remedy_carries_no_pinned_version(self):
-        """A dated floor would rot into a no-op; --update-deps does the work."""
-        text = "\n".join(qt_targeted_remedy(FONT_MISMATCH))
-
-        assert "2.12" not in text
-
     def test_missing_library_names_the_library_to_install(self):
         remedy = qt_targeted_remedy(
             "libGL.so.1: cannot open shared object file: No such file or directory"

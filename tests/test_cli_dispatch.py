@@ -105,45 +105,20 @@ class TestHelp:
         out = capsys.readouterr().out
         assert "--sphere" in out
         assert "--roi-method" in out
+        for run_only in ("--subjects", "--output", "--fitted", "--resume"):
+            assert run_only not in out
 
 
 class TestValidators:
-    """Flag validation is shared, so both verbs reject the same bad input."""
+    """The ROI flag validators are tested on ``run``; this proves reanalyze uses them too."""
 
-    def test_sphere_radius_out_of_range_is_rejected(self):
+    @pytest.mark.parametrize(
+        "flag, value", [("--sphere", "6.5"), ("--square", "10.5"), ("--search-x", "9")]
+    )
+    def test_out_of_range_values_are_a_usage_error(self, flag, value):
         with pytest.raises(SystemExit) as exc:
-            cli_main.main(["reanalyze", "/out", "--sphere", "99"])
+            cli_main.main(["reanalyze", "/out", flag, value])
         assert exc.value.code == cli_main.EXIT_USAGE
-
-    def test_search_value_out_of_range_is_rejected(self):
-        with pytest.raises(SystemExit) as exc:
-            cli_main.main(["reanalyze", "/out", "--search-x", "9"])
-        assert exc.value.code == cli_main.EXIT_USAGE
-
-    def test_comma_separated_sphere_radii_all_parse(self, calls):
-        cli_main.main(["reanalyze", "/out", "--sphere", "2,3,4"])
-        assert calls["reanalyze"].sphere == [2.0, 3.0, 4.0]
-
-    def test_sphere_accepts_the_six_mm_upper_bound(self, calls):
-        cli_main.main(["reanalyze", "/out", "--sphere", "6.0"])
-        assert calls["reanalyze"].sphere == [6.0]
-
-    def test_sphere_just_above_the_range_states_the_range(self, capsys):
-        with pytest.raises(SystemExit) as exc:
-            cli_main.main(["reanalyze", "/out", "--sphere", "6.5"])
-        assert exc.value.code == cli_main.EXIT_USAGE
-        assert "between 1.0 and 6.0 mm" in capsys.readouterr().err
-
-    def test_comma_separated_square_lengths_all_parse(self, calls):
-        cli_main.main(["reanalyze", "/out", "--square", "2,4.5,10"])
-        assert calls["reanalyze"].square == [2.0, 4.5, 10.0]
-
-    @pytest.mark.parametrize("length", ["1.5", "10.5"])
-    def test_square_outside_the_range_states_the_range(self, length, capsys):
-        with pytest.raises(SystemExit) as exc:
-            cli_main.main(["reanalyze", "/out", "--square", length])
-        assert exc.value.code == cli_main.EXIT_USAGE
-        assert "between 2.0 and 10.0 mm" in capsys.readouterr().err
 
 
 class TestExitCodes:

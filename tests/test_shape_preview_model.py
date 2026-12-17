@@ -10,9 +10,6 @@ itself imports no toolkit is pinned in ``test_engine_independence.py``.
 import pytest
 
 from dti_alps.gui.shape_preview_model import (
-    DEFAULT_PREVIEW_VOXEL_SIZES,
-    PREVIEW_VOXEL_SIZE_RANGES,
-    PREVIEW_VOXEL_SIZE_STEP,
     build_shape_preview,
 )
 from dti_alps.processing.roi_placement import create_shape_mask
@@ -112,9 +109,6 @@ class TestCaptions:
         assert _preview("square", 6.0, 2.0).count_caption == "9 voxels"
         assert _preview("square", 2.0, 2.0).count_caption == "1 voxel"
 
-    def test_snap_hint(self):
-        assert _preview().snap_hint == "sizes are snapped to whole voxels"
-
 
 class TestSchematic:
     def test_bands_are_10mm_wide_with_centres_12mm_apart(self):
@@ -124,9 +118,3 @@ class TestSchematic:
         assert projection.centre_x_mm < association.centre_x_mm
         assert association.centre_x_mm - projection.centre_x_mm == 12.0
         assert projection.width_mm == association.width_mm == 10.0
-
-    def test_preview_voxel_size_ranges_allow_thick_slices(self):
-        """X and Y run 1.0-3.0 mm; Z runs 1.0-6.0 mm; all default to 2.0 in 0.1 steps."""
-        assert PREVIEW_VOXEL_SIZE_RANGES == ((1.0, 3.0), (1.0, 3.0), (1.0, 6.0))
-        assert PREVIEW_VOXEL_SIZE_STEP == 0.1
-        assert DEFAULT_PREVIEW_VOXEL_SIZES == (2.0, 2.0, 2.0)

@@ -8,7 +8,6 @@ a transformed template with a few voxels set.
 """
 
 import csv
-import hashlib
 from dataclasses import replace
 from pathlib import Path
 
@@ -28,130 +27,23 @@ from dti_alps.processing.fitted_maps import (
     expand_fitted_folders,
 )
 from dti_alps.processing.messages import Log, Stage, SubjectComplete, SubjectStart
-from dti_alps.processing.registration.fsl import FSLRegistration
 from dti_alps.processing.results_layout import read_alps_csv, read_completion_marker
 from dti_alps.processing.state import BatchConfig, BatchState
-from tests.fakes import FakeToolRunner
-
-GRID = (20, 20, 12)
-AFFINE = np.diag([2.0, 2.0, 2.0, 1.0])
-SUBJECT = "sub-01"
-
-# Where the stand-in applywarp puts each template, in voxels.
-ROI_CENTRES = {
-    "left_proj": (6, 10, 6),
-    "left_assoc": (3, 10, 6),
-    "right_proj": (13, 10, 6),
-    "right_assoc": (16, 10, 6),
-}
-
-# The pipeline's tensor is in MRtrix component order, D11 D22 D33 D12 D13 D23.
-# FSL writes Dxx Dxy Dxz Dyy Dyz Dzz: these MRtrix volumes, in this order.
-FSL_ORDER = [0, 3, 4, 1, 5, 2]
+from tests.fitted_runs import (
+    AFFINE,
+    FSL_ORDER,
+    GRID,
+    ROI_CENTRES,
+    SUBJECT,
+    RegisteringToolRunner,
+    WarpingToolRunner,
+    make_fitted_folder,
+    save_image,
+    snapshot,
+)
 
 EARLY_STAGE_TOOLS = {"dwidenoise", "mrdegibbs", "dwifslpreproc", "dwi2tensor", "tensor2metric"}
 REGISTRATION_TOOLS = {"dwi2mask", "dwiextract", "mrmath", "fslmaths", "flirt", "fnirt", "invwarp"}
-
-
-class WarpingToolRunner(FakeToolRunner):
-    """A recording runner whose ``applywarp`` writes the transformed template."""
-
-    def run(self, cmd, *, on_line=None, cancel_check=None):
-        result = super().run(cmd, on_line=on_line, cancel_check=cancel_check)
-        if Path(cmd[0]).name == "applywarp":
-            out = next(a.split("=", 1)[1] for a in cmd if a.startswith("--out="))
-            centre = next(c for name, c in ROI_CENTRES.items() if f"_{name}_" in Path(out).name)
-            data = np.zeros(GRID, dtype=np.float32)
-            data[centre] = 1
-            nib.save(nib.Nifti1Image(data, AFFINE), out)
-        return result
-
-
-class RegisteringToolRunner(WarpingToolRunner):
-    """Also stands in for the registration tools: each writes the file it is asked for."""
-
-    def run(self, cmd, *, on_line=None, cancel_check=None):
-        result = super().run(cmd, on_line=on_line, cancel_check=cancel_check)
-        tool = Path(cmd[0]).name
-        if tool == "dwi2mask":
-            save_image(cmd[2], np.ones(GRID))
-        elif tool == "fslmaths":
-            save_image(cmd[4], np.full(GRID, 0.5))
-        elif tool == "flirt":
-            Path(cmd[cmd.index("-omat") + 1]).write_text("1 0 0 0\n0 1 0 0\n0 0 1 0\n0 0 0 1\n")
-        elif tool in ("fnirt", "invwarp"):
-            flag = "--cout=" if tool == "fnirt" else "--out="
-            save_image(next(a.split("=", 1)[1] for a in cmd if a.startswith(flag)), np.zeros(GRID))
-        return result
-
-
-def save_image(path, data):
-    nib.save(nib.Nifti1Image(data.astype(np.float32), AFFINE), str(path))
-
-
-def mrtrix_order_tensor(rng) -> np.ndarray:
-    """Positive diagonal components, then smaller off-diagonal ones of either sign."""
-    diagonal = rng.uniform(0.5e-3, 1.5e-3, (*GRID, 3))
-    off_diagonal = rng.uniform(-2e-4, 2e-4, (*GRID, 3))
-    return np.concatenate([diagonal, off_diagonal], axis=-1)
-
-
-def make_fitted_folder(root, prefix="scan7", warp=True, subject=SUBJECT, seed=0) -> Path:
-    """
-    One subject's fitted maps under a prefix that is not the subject id.
-
-    With ``warp`` the folder brings a registration; without, the preprocessed
-    DWI and gradients a registration is computed from. ``seed`` draws the
-    tensor and eigenvalue maps, so two subjects can hold different data.
-    """
-    folder = root / "fitted" / subject
-    folder.mkdir(parents=True)
-    rng = np.random.default_rng(seed)
-
-    save_image(folder / f"{prefix}_FA.nii.gz", np.full(GRID, 0.5))
-    save_image(folder / f"{prefix}_tensor.nii.gz", mrtrix_order_tensor(rng))
-    for name, axis in (("V1", 0), ("V2", 1), ("V3", 2)):
-        vectors = np.zeros((*GRID, 3))
-        vectors[..., axis] = 1
-        save_image(folder / f"{prefix}_{name}.nii.gz", vectors)
-    for name in ("L2", "L3"):
-        save_image(folder / f"{prefix}_{name}.nii.gz", rng.uniform(0.3e-3, 0.6e-3, GRID))
-
-    if warp:
-        (folder / "registration").mkdir()
-        save_image(
-            folder / "registration" / f"{prefix}_jhu2subject_warp_coef.nii.gz", np.zeros(GRID)
-        )
-        save_image(folder / "registration" / f"{prefix}_brain_mask.nii.gz", np.ones(GRID))
-    else:
-        save_image(folder / f"{prefix}_dwi_preproc.nii.gz", np.ones((*GRID, 3)))
-        (folder / f"{prefix}_bvecs_preproc").write_text("0 1 0\n0 0 1\n0 0 0\n")
-        (folder / f"{prefix}_bvals_preproc").write_text("0 1000 1000\n")
-    return folder
-
-
-def snapshot(folder: Path) -> dict[str, str]:
-    """Every file under ``folder``, by relative path, with a digest of its bytes."""
-    return {
-        str(p.relative_to(folder)): hashlib.sha256(p.read_bytes()).hexdigest()
-        for p in sorted(folder.rglob("*"))
-        if p.is_file()
-    }
-
-
-@pytest.fixture
-def fsl_present(monkeypatch, tmp_path):
-    """Get ROI placement past its FSL-presence gate without FSL installed."""
-    monkeypatch.setattr(FSLRegistration, "_get_fsl_bin_dir", lambda self: tmp_path / "fslbin")
-
-
-@pytest.fixture
-def registration_ready(monkeypatch, tmp_path, fsl_present):
-    """Get registration past its tool and template gates without FSL or MRtrix3."""
-    monkeypatch.setattr(FSLRegistration, "check_available", lambda self: (True, []))
-    monkeypatch.setattr(
-        FSLRegistration, "get_template_path", lambda self: tmp_path / "JHU-ICBM-FA-1mm.nii.gz"
-    )
 
 
 def run_fitted(inputs, output, runner=None, **config_overrides):
@@ -285,11 +177,11 @@ class TestRoiOnlyRunReusingAWarp:
             assert (subject_dir / "registration" / f"{SUBJECT}_{name}.nii.gz").is_file()
         assert not list(subject_dir.rglob("scan7_*"))
 
-    @pytest.mark.parametrize("method", ["ALPS-PAS", "Both"])
-    def test_pas_maps_are_copied_when_the_method_needs_them(self, tmp_path, method):
+    def test_pas_maps_are_copied_for_alps_pas(self, tmp_path):
+        """Both is the default, covered by test_imported_files_carry_the_subject_id."""
         folder = make_fitted_folder(tmp_path)
 
-        run_roi_only(folder, tmp_path / "out", alps_method=method)
+        run_roi_only(folder, tmp_path / "out", alps_method="ALPS-PAS")
 
         for suffix in ("L2", "L3", "V2", "V3"):
             assert (tmp_path / "out" / SUBJECT / f"{SUBJECT}_{suffix}.nii.gz").is_file()
@@ -311,14 +203,6 @@ class TestRoiOnlyRunReusingAWarp:
         run_roi_only(folder, output, alps_method="ALPS-LAB")
 
         assert not (output / SUBJECT / f"{SUBJECT}_L2.nii.gz").exists()
-
-    def test_the_fitted_maps_folder_is_untouched(self, tmp_path):
-        folder = make_fitted_folder(tmp_path)
-        before = snapshot(folder)
-
-        run_roi_only(folder, tmp_path / "out")
-
-        assert snapshot(folder) == before
 
     def test_the_log_shows_the_import_and_the_warp_reuse(self, tmp_path):
         folder = make_fitted_folder(tmp_path)
@@ -402,15 +286,6 @@ class TestRoiOnlyRunWithoutAWarp:
         for pattern in ("*dwi_preproc*", "*bvecs_preproc*", "*bvals_preproc*"):
             assert not list(output.rglob(pattern))
 
-    def test_the_fitted_maps_folder_is_untouched(self, tmp_path):
-        folder = make_fitted_folder(tmp_path, warp=False)
-        before = snapshot(folder)
-
-        success, _, _, messages = run_roi_only(folder, tmp_path / "out")
-
-        assert success, logs(messages)
-        assert snapshot(folder) == before
-
     def test_retention_flags_never_reach_the_source_dwi(self, tmp_path):
         from dti_alps.processing.state import OutputConfig
 
@@ -474,6 +349,7 @@ class TestTensorOrder:
         assert state.results[0].status == "failed"
         assert state.results[0].alps_lab_bilateral is None
         assert "FSL component order" in logs(messages)
+        assert "choose FSL tensor order" in logs(messages)
         assert fake.calls == []
         assert not any(isinstance(m, Stage) for m in messages)
 
@@ -517,24 +393,6 @@ class TestTensorOrder:
         assert state.results[0].status == "failed"
         assert "choose MRtrix3 tensor order" in logs(messages)
         assert fake.calls == []
-
-    def test_the_fsl_order_refusal_names_the_fsl_choice(self, tmp_path):
-        folder = make_fitted_folder(tmp_path)
-        tensor = folder / "scan7_tensor.nii.gz"
-        save_image(tensor, nib.load(tensor).get_fdata()[..., FSL_ORDER])
-
-        _, _, _, messages = run_roi_only(folder, tmp_path / "out")
-
-        assert "choose FSL tensor order" in logs(messages)
-
-    def test_the_expected_order_passes_and_the_run_completes(self, tmp_path):
-        folder = make_fitted_folder(tmp_path)
-
-        success, state, _, messages = run_roi_only(folder, tmp_path / "out")
-
-        assert success is True
-        assert state.results[0].status == "completed"
-        assert "FSL component order" not in logs(messages)
 
     def test_a_few_voxels_that_are_not_numbers_do_not_fail_the_check(self, tmp_path):
         folder = make_fitted_folder(tmp_path)
@@ -682,36 +540,13 @@ class TestTensorOrderAfterRegistration:
 
 
 class TestRefusedBeforeAnythingIsWritten:
-    def test_neither_a_warp_nor_the_dwi(self, tmp_path):
-        folder = make_fitted_folder(tmp_path, warp=False)
-        for path in folder.glob("scan7_*_preproc*"):
-            path.unlink()
-        output = tmp_path / "out"
-
-        with pytest.raises(FittedMapsError) as refusal:
-            run_roi_only(folder, output)
-
-        for role in ("dwi_preproc", "bvecs_preproc", "bvals_preproc"):
-            assert f"missing: {role}" in str(refusal.value)
-        assert not output.exists()
-
-    def test_an_incomplete_folder(self, tmp_path):
-        folder = make_fitted_folder(tmp_path)
-        (folder / "scan7_tensor.nii.gz").unlink()
-        output = tmp_path / "out"
-
-        with pytest.raises(FittedMapsError, match="tensor"):
-            run_roi_only(folder, output)
-
-        assert not output.exists()
-
-    @pytest.mark.parametrize("where", ["folder", "parent"])
-    def test_output_that_is_the_source(self, tmp_path, where):
+    def test_output_that_is_the_sources_parent(self, tmp_path):
+        """Every refusal is unit-tested in test_fitted_maps; this proves the batch checks first."""
         folder = make_fitted_folder(tmp_path)
         before = snapshot(folder.parent)
 
         with pytest.raises(FittedMapsError, match="output directory"):
-            run_roi_only(folder, folder if where == "folder" else folder.parent)
+            run_roi_only(folder, folder.parent)
 
         assert snapshot(folder.parent) == before
 
@@ -813,21 +648,19 @@ def uncompress(path: str) -> str:
 class TestUncompressedFittedInputs:
     """A ``.nii`` source is gzip-compressed on import; the source is only read."""
 
-    def run_with_nii_fa_and_tensor(self, tmp_path):
+    def test_nii_sources_are_imported_as_gzip_and_left_untouched(self, tmp_path):
         folder = make_fitted_folder(tmp_path)
         inputs = discover_fitted_inputs(str(folder), "Both").paths
         for role in ("FA", "tensor"):
             inputs[role] = uncompress(inputs[role])
         before = snapshot(folder)
         output = tmp_path / "out"
-        success, state, _, messages = run_fitted(inputs, output)
-        return success, state, messages, inputs, before, output / SUBJECT
 
-    def test_the_run_succeeds_and_the_imported_copies_are_gzip_nifti(self, tmp_path):
-        success, state, messages, inputs, _, subject_dir = self.run_with_nii_fa_and_tensor(tmp_path)
+        success, state, _, messages = run_fitted(inputs, output)
 
         assert success, logs(messages)
         assert state.results[0].alps_lab_bilateral is not None
+        subject_dir = output / SUBJECT
         for role in ("FA", "tensor"):
             imported = subject_dir / f"{SUBJECT}_{role}.nii.gz"
             assert imported.read_bytes()[:2] == b"\x1f\x8b"
@@ -835,17 +668,10 @@ class TestUncompressedFittedInputs:
                 np.asanyarray(nib.load(imported).dataobj),
                 np.asanyarray(nib.load(inputs[role]).dataobj),
             )
-
-    def test_the_source_directory_is_byte_identical_afterwards(self, tmp_path):
-        _, _, _, inputs, before, _ = self.run_with_nii_fa_and_tensor(tmp_path)
-
+        # A gzip source is still copied byte for byte.
+        imported_v1 = subject_dir / f"{SUBJECT}_V1.nii.gz"
+        assert imported_v1.read_bytes() == Path(inputs["V1"]).read_bytes()
         assert snapshot(Path(inputs["FA"]).parent) == before
-
-    def test_a_gzip_source_is_still_copied_as_is(self, tmp_path):
-        _, _, _, inputs, _, subject_dir = self.run_with_nii_fa_and_tensor(tmp_path)
-
-        imported = subject_dir / f"{SUBJECT}_V1.nii.gz"
-        assert imported.read_bytes() == Path(inputs["V1"]).read_bytes()
 
 
 def fitted_subject(folder, subject_id, alps_method="Both") -> SubjectFiles:

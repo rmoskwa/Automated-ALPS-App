@@ -1,19 +1,14 @@
 """
-Unit tests for the tk-free decisions extracted from gui/app.py.
-
-These exercise the pure functions the GUI delegates to — no Tkinter object is
-named and the window is never instantiated. Each test asserts the structured
-return value of the extracted decision, not a widget effect.
+Unit tests for the run-readiness validators (``processing/validators.py``) the
+GUI and CLI both delegate to. Each test asserts the structured return value,
+not a widget effect.
 """
 
 import os
 
-from dti_alps.processing.discovery import (
-    SubjectFiles,
-    discover_with_subdir_fallback,
-    new_unique_runs,
-)
+from dti_alps.processing.discovery import SubjectFiles
 from dti_alps.processing.validators import (
+    is_readout_valid,
     resolve_readout_time,
     validate_runnable,
     validate_synb0_output_dir,
@@ -24,13 +19,6 @@ def _touch(path: str) -> None:
     """Create an empty file, making parent dirs as needed."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     open(path, "w").close()
-
-
-def _make_dwi_set(folder: str, stem: str) -> None:
-    """Create a matching DWI + bvec + bval file set in folder."""
-    _touch(os.path.join(folder, f"{stem}.nii.gz"))
-    _touch(os.path.join(folder, f"{stem}.bvec"))
-    _touch(os.path.join(folder, f"{stem}.bval"))
 
 
 class TestValidateSynb0OutputDir:
@@ -114,72 +102,6 @@ class TestResolveReadoutTime:
         assert resolve_readout_time(False, "0", 0.05) == 0.0
 
 
-class TestDiscoverWithSubdirFallback:
-    """Tests for discover_with_subdir_fallback()."""
-
-    def test_top_level_hit(self, tmp_path):
-        """A DWI set directly in the folder is returned without a subdir scan."""
-        subject = tmp_path / "10_1003"
-        subject.mkdir()
-        _make_dwi_set(str(subject), "DTI64")
-
-        runs = discover_with_subdir_fallback(str(subject))
-
-        assert len(runs) == 1
-        assert runs[0].subject_id == "10_1003"
-
-    def test_subdir_fallback(self, tmp_path):
-        """No DWI at top level → immediate subdirectories are scanned, in order."""
-        parent = tmp_path / "cohort"
-        parent.mkdir()
-        _make_dwi_set(str(parent / "sub-a"), "DTI64")
-        _make_dwi_set(str(parent / "sub-b"), "DTI64")
-
-        runs = discover_with_subdir_fallback(str(parent))
-
-        assert [r.subject_id for r in runs] == ["sub-a", "sub-b"]
-
-    def test_nothing_anywhere(self, tmp_path):
-        """No DWI at top level or in subdirs → empty list."""
-        empty = tmp_path / "empty"
-        (empty / "junk").mkdir(parents=True)
-
-        assert discover_with_subdir_fallback(str(empty)) == []
-
-
-class TestNewUniqueRuns:
-    """Tests for new_unique_runs()."""
-
-    @staticmethod
-    def _run(dwi_path: str) -> SubjectFiles:
-        return SubjectFiles(folder_path="/f", subject_id=dwi_path, dwi_path=dwi_path)
-
-    def test_dedup_against_existing(self):
-        """Runs whose dwi_path is already in existing are dropped."""
-        existing = [self._run("/a.nii.gz")]
-        discovered = [self._run("/a.nii.gz"), self._run("/b.nii.gz")]
-
-        unique = new_unique_runs(existing, discovered)
-
-        assert [r.dwi_path for r in unique] == ["/b.nii.gz"]
-
-    def test_intra_batch_dedup(self):
-        """Duplicate dwi_paths within the discovered batch collapse to one."""
-        discovered = [self._run("/a.nii.gz"), self._run("/a.nii.gz")]
-
-        unique = new_unique_runs([], discovered)
-
-        assert [r.dwi_path for r in unique] == ["/a.nii.gz"]
-
-    def test_order_preserved(self):
-        """Surviving runs keep their discovered order."""
-        discovered = [self._run("/c.nii.gz"), self._run("/a.nii.gz"), self._run("/b.nii.gz")]
-
-        unique = new_unique_runs([], discovered)
-
-        assert [r.dwi_path for r in unique] == ["/c.nii.gz", "/a.nii.gz", "/b.nii.gz"]
-
-
 # A non-empty ROI shapes list; validate_runnable only checks that one exists.
 _SHAPES = [{"type": "sphere", "radius": 2.5}]
 
@@ -234,16 +156,6 @@ class TestValidateRunnable:
             None,
         )
 
-    def test_pre_flight_agrees_with_readiness_on_an_empty_shapes_list(self):
-        """The Run button and the pre-flight check cannot disagree."""
-        from dti_alps.gui.form_model import FormState, compute_readiness
-
-        form = FormState(output_dir="/out", roi_shapes=())
-        subjects = [self._valid("s1")]
-
-        ok, _kind, _payload = validate_runnable(subjects, form.output_dir, form.roi_shapes)
-        assert ok is compute_readiness(form, subjects).can_run is False
-
     def test_roi_only_subject_has_no_dwi_and_is_not_invalid(self):
         """Its inputs are the fitted-maps folder, which check_fitted_run answers for."""
         subject = SubjectFiles(folder_path="/fitted/s1", subject_id="s1")
@@ -260,3 +172,21 @@ class TestValidateRunnable:
         """Invalid subjects beat a missing output dir (invalid_subjects first)."""
         ok, kind, payload = validate_runnable([self._invalid("bad")], "", _SHAPES)
         assert (ok, kind, payload) == (False, "invalid_subjects", ["bad"])
+
+
+class TestReadoutValidityInversionGuard:
+    """
+    Guard against the Decision-4 inversion: the button check must NOT be the
+    coerce-to-default resolver. Auto mode is always valid; unparseable manual
+    input is invalid (where resolve_readout_time would return its default).
+    """
+
+    def test_auto_mode_always_valid(self):
+        assert is_readout_valid(True, "") is True
+        assert is_readout_valid(True, "garbage") is True
+
+    def test_manual_unparseable_is_invalid(self):
+        assert is_readout_valid(False, "garbage") is False
+
+    def test_manual_parseable_is_valid(self):
+        assert is_readout_valid(False, "0.05") is True

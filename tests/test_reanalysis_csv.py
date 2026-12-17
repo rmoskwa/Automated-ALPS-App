@@ -1,12 +1,9 @@
 """
 Byte-level characterization of the reanalysis ALPS-results CSV.
 
-The safety net for ``reanalysis._write_reanalysis_csv``: it pins the *exact*
-bytes the writer emits today (CRLF line terminators, ``.6f`` cells, blank cells
-for missing values) for the LAB, PAS, and Both methods. Landed green on the
-current hand-rolled writer (commit 2); held byte-for-byte when the writer is
-repointed onto ``results_layout.write_alps_csv`` (commit 4), so "the file did
-not change" is proven against what ships today.
+Covers ``reanalysis._write_reanalysis_csv``: that each ``ReanalysisResult``
+field lands in the right column, and a failed subject gets blank cells and its
+error. The format itself is ``results_layout.write_alps_csv``'s, tested there.
 
 Pure: no FSL, no nibabel, no sample volumes -- the writer is a free function
 driven over constructed ``ReanalysisResult`` objects.
@@ -29,14 +26,6 @@ _LAB_HEADER = [
     "Status",
     "Error",
 ]
-_PAS_HEADER = [
-    "Filename",
-    "Left Hemisphere ALPS-PAS",
-    "Right Hemisphere ALPS-PAS",
-    "Combined ALPS-PAS",
-    "Status",
-    "Error",
-]
 _BOTH_HEADER = [
     "Filename",
     "Left Hemisphere ALPS-LAB",
@@ -48,42 +37,6 @@ _BOTH_HEADER = [
     "Status",
     "Error",
 ]
-
-
-def test_lab_bytes(tmp_path):
-    results = [
-        ReanalysisResult(
-            subject_id="sub-01",
-            status="completed",
-            alps_lab_left=1.1,
-            alps_lab_right=1.2,
-            alps_lab_bilateral=1.15,
-        )
-    ]
-    path = tmp_path / "alps_results_sphere3.csv"
-    _write_reanalysis_csv(str(path), results, "ALPS-LAB")
-
-    assert path.read_bytes() == _expected_bytes(
-        _LAB_HEADER, [["sub-01", "1.100000", "1.200000", "1.150000", "completed", ""]]
-    )
-
-
-def test_pas_bytes(tmp_path):
-    results = [
-        ReanalysisResult(
-            subject_id="sub-02",
-            status="completed",
-            alps_pas_left=0.9,
-            alps_pas_right=0.95,
-            alps_pas_bilateral=0.925,
-        )
-    ]
-    path = tmp_path / "alps_results_square6.csv"
-    _write_reanalysis_csv(str(path), results, "ALPS-PAS")
-
-    assert path.read_bytes() == _expected_bytes(
-        _PAS_HEADER, [["sub-02", "0.900000", "0.950000", "0.925000", "completed", ""]]
-    )
 
 
 def test_both_bytes(tmp_path):

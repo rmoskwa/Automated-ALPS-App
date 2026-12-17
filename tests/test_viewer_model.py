@@ -1,5 +1,5 @@
 """
-Unit tests for the tk-free Results Viewer model (``gui/viewer_model``).
+Unit tests for the toolkit-free Results Viewer model (``gui/viewer_model``).
 
 Two seams, both value-in/value-out, no display instantiated:
 
@@ -448,12 +448,9 @@ class TestRoiDisplayName:
         assert roi_display_name("square4p5") == "Square 4.5mm"
         assert roi_display_name("square10") == "Square 10.0mm"
 
-    @pytest.mark.parametrize("retired", ["squarev9", "squarev4"])
-    def test_retired_square_tokens_are_no_longer_recognised(self, retired):
-        # No "Square 3x3" / "Square 2x2": a retired token gets only the generic
-        # fallback every unknown directory name gets.
-        assert roi_display_name(retired) == retired.title()
-        assert roi_display_name(f"{retired}_adaptive") == f"{retired.title()} (a)"
+    def test_an_unknown_token_falls_back_to_title_case(self):
+        assert roi_display_name("lozenge9") == "Lozenge9"
+        assert roi_display_name("lozenge9_adaptive") == "Lozenge9 (a)"
 
     def test_adaptive_suffix(self):
         assert roi_display_name("square6_adaptive") == "Square 6.0mm (a)"

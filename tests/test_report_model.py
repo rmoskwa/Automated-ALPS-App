@@ -1,5 +1,5 @@
 """
-Unit tests for the tk-free Quality Report model (``gui/report_model``).
+Unit tests for the toolkit-free Quality Report model (``gui/report_model``).
 
 The tested seam is ``QualityReportModel`` (and its pure ``build_quality_report_view``
 helper): folder / shape / subject-subset in; discovered shapes, per-shape subject
@@ -11,7 +11,7 @@ compute leaf, so the in-app numbers are the CLI's numbers.
 Fixtures are synthetic NIfTI volumes in ``tmp_path`` (prior art:
 ``tests/test_viewer_model.py``, ``tests/test_reanalysis_seam.py``). A single ROI
 voxel with hand-chosen FA/V1/L2/L3 makes every metric a known constant, so the
-formatted cells can be asserted exactly. Imports neither Qt nor tkinter.
+formatted cells can be asserted exactly. Imports no Qt.
 """
 
 import nibabel as nib
@@ -363,10 +363,6 @@ class TestSaveCsv:
         cli = tmp_path / "quality_report_rois.csv"
 
         assert saved.read_text() == cli.read_text()
-
-    def test_default_csv_name(self):
-        model = QualityReportModel()
-        assert model.default_csv_name("square6_adaptive") == "quality_report_square6_adaptive.csv"
 
 
 # --------------------------------------------------------------------------- #

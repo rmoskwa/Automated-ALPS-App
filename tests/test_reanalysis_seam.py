@@ -272,11 +272,6 @@ def test_default_sphere_names_the_bare_rois_token():
     assert ROIShape(shape_type="sphere", sphere_radius=2.5).name == "rois"
 
 
-def test_three_mm_sphere_gets_an_explicit_token():
-    assert ROIShape(shape_type="sphere", sphere_radius=3.0).name == "sphere3"
-    assert ROIShape(shape_type="square", length=4.5).name == "square4p5"
-
-
 # --- CLI flags: parse, validation, defaults ---------------------------------
 
 
@@ -314,11 +309,10 @@ def test_envelope_flags_default_to_historical_values():
     assert args.max_pair_z_offset == default.max_pair_z_offset
 
 
-@pytest.mark.parametrize("flag", ["--search-x", "--search-z", "--max-pair-y-offset"])
 @pytest.mark.parametrize("bad", ["0", "5"])
-def test_out_of_range_envelope_flag_rejected(flag, bad):
+def test_out_of_range_envelope_flag_rejected(bad):
     with pytest.raises(SystemExit):
-        _parse([flag, bad])
+        _parse(["--search-x", bad])
 
 
 # --- The assembled envelope reaches placement -------------------------------

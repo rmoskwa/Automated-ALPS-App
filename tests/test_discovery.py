@@ -1,10 +1,7 @@
 """
-Unit tests for SubjectDiscovery file discovery logic.
-
-Focuses on subject_id derivation:
-- Single DWI in folder → subject_id = folder basename
-- Multiple DWIs in folder → subject_id = DWI filename stem
-- Batch scenario with duplicate filenames → unique subject_ids
+Unit tests for subject discovery (``processing/discovery.py``): subject_id
+derivation and collision guards, reverse-PE pairing, the one-level subfolder
+fallback, and de-duplicating newly added runs.
 """
 
 import os
@@ -14,11 +11,13 @@ import pytest
 from dti_alps.processing.batch import BatchRunner
 from dti_alps.processing.discovery import (
     SubjectDiscovery,
+    SubjectFiles,
     SubjectIdCollisionError,
     assign_subject_ids,
     bids_reverse_pe_stem,
     check_unique_subject_ids,
     discover_with_subdir_fallback,
+    new_unique_runs,
 )
 from dti_alps.processing.state import BatchConfig, BatchState
 
@@ -44,52 +43,6 @@ def _write_bvals(folder: str, stem: str, bvals: str) -> None:
 
 class TestSubjectIdDerivation:
     """Tests for subject_id assignment in discover_files()."""
-
-    def test_single_dwi_uses_folder_name(self, tmp_path):
-        """Single DWI run in folder → subject_id = folder basename."""
-        subject_dir = tmp_path / "10_1003"
-        subject_dir.mkdir()
-        _make_dwi_set(str(subject_dir), "DTI64_b1300_Gmax")
-
-        discovery = SubjectDiscovery(str(subject_dir))
-        results = discovery.discover_files()
-
-        assert len(results) == 1
-        assert results[0].subject_id == "10_1003"
-
-    def test_multiple_dwis_use_dwi_stems(self, tmp_path):
-        """Multiple DWI runs in folder → subject_id = DWI filename stem."""
-        subject_dir = tmp_path / "sub-01"
-        subject_dir.mkdir()
-        _make_dwi_set(str(subject_dir), "DTI64_b1300")
-        _make_dwi_set(str(subject_dir), "DTI64_b2000")
-
-        discovery = SubjectDiscovery(str(subject_dir))
-        results = discovery.discover_files()
-
-        assert len(results) == 2
-        subject_ids = {r.subject_id for r in results}
-        assert subject_ids == {"DTI64_b1300", "DTI64_b2000"}
-
-    def test_batch_duplicate_filenames_get_unique_ids(self, tmp_path):
-        """Different folders with same DWI filename → unique subject_ids."""
-        folders = ["10_1003", "10_1005", "10_1007"]
-        all_results = []
-
-        for folder_name in folders:
-            subject_dir = tmp_path / folder_name
-            subject_dir.mkdir()
-            _make_dwi_set(str(subject_dir), "DTI64_b1300_Gmax")
-
-            discovery = SubjectDiscovery(str(subject_dir))
-            results = discovery.discover_files()
-            all_results.extend(results)
-
-        subject_ids = [r.subject_id for r in all_results]
-        assert len(subject_ids) == 3
-        # All unique — no collisions
-        assert len(set(subject_ids)) == 3
-        assert set(subject_ids) == {"10_1003", "10_1005", "10_1007"}
 
     def test_empty_folder_returns_empty(self, tmp_path):
         """Folder with no DWI files → empty list."""
@@ -537,3 +490,69 @@ class TestBidsReversePeStem:
     @pytest.mark.parametrize("stem", ["sub-01_dwi", "sub-01_dir-98_dwi", "sub-01_subdir-AP_dwi"])
     def test_none_when_there_is_nothing_to_reverse(self, stem):
         assert bids_reverse_pe_stem(stem) is None
+
+
+class TestDiscoverWithSubdirFallback:
+    """Tests for discover_with_subdir_fallback()."""
+
+    def test_top_level_hit(self, tmp_path):
+        """A DWI set directly in the folder is returned without a subdir scan."""
+        subject = tmp_path / "10_1003"
+        subject.mkdir()
+        _make_dwi_set(str(subject), "DTI64")
+
+        runs = discover_with_subdir_fallback(str(subject))
+
+        assert len(runs) == 1
+        assert runs[0].subject_id == "10_1003"
+
+    def test_subdir_fallback(self, tmp_path):
+        """No DWI at top level → immediate subdirectories are scanned, in order."""
+        parent = tmp_path / "cohort"
+        parent.mkdir()
+        _make_dwi_set(str(parent / "sub-a"), "DTI64")
+        _make_dwi_set(str(parent / "sub-b"), "DTI64")
+
+        runs = discover_with_subdir_fallback(str(parent))
+
+        assert [r.subject_id for r in runs] == ["sub-a", "sub-b"]
+
+    def test_nothing_anywhere(self, tmp_path):
+        """No DWI at top level or in subdirs → empty list."""
+        empty = tmp_path / "empty"
+        (empty / "junk").mkdir(parents=True)
+
+        assert discover_with_subdir_fallback(str(empty)) == []
+
+
+class TestNewUniqueRuns:
+    """Tests for new_unique_runs()."""
+
+    @staticmethod
+    def _run(dwi_path: str) -> SubjectFiles:
+        return SubjectFiles(folder_path="/f", subject_id=dwi_path, dwi_path=dwi_path)
+
+    def test_dedup_against_existing(self):
+        """Runs whose dwi_path is already in existing are dropped."""
+        existing = [self._run("/a.nii.gz")]
+        discovered = [self._run("/a.nii.gz"), self._run("/b.nii.gz")]
+
+        unique = new_unique_runs(existing, discovered)
+
+        assert [r.dwi_path for r in unique] == ["/b.nii.gz"]
+
+    def test_intra_batch_dedup(self):
+        """Duplicate dwi_paths within the discovered batch collapse to one."""
+        discovered = [self._run("/a.nii.gz"), self._run("/a.nii.gz")]
+
+        unique = new_unique_runs([], discovered)
+
+        assert [r.dwi_path for r in unique] == ["/a.nii.gz"]
+
+    def test_order_preserved(self):
+        """Surviving runs keep their discovered order."""
+        discovered = [self._run("/c.nii.gz"), self._run("/a.nii.gz"), self._run("/b.nii.gz")]
+
+        unique = new_unique_runs([], discovered)
+
+        assert [r.dwi_path for r in unique] == ["/c.nii.gz", "/a.nii.gz", "/b.nii.gz"]

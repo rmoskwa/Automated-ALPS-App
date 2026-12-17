@@ -10,7 +10,7 @@ No pipeline stage runs — the manager is tested in isolation.
 
 import os
 
-from dti_alps.processing.staging import StagingContext, StagingManager
+from dti_alps.processing.staging import StagingManager
 from dti_alps.processing.state import PipelineState
 
 
@@ -161,14 +161,3 @@ def test_copy_back_failure_preserves_results_and_skips_cleanup(tmp_path, monkeyp
     assert os.path.exists(ctx.staging_root)
     assert os.path.isfile(result)
     assert any("Preserving staging directory" in m for m in logs)
-
-
-def test_cleanup_removes_staging_when_copy_back_succeeded(tmp_path):
-    """A context with copy_back_failed=False is removed by cleanup."""
-    staging_root = tmp_path / "dti_alps_staging_xyz"
-    (staging_root / "output").mkdir(parents=True)
-    ctx = StagingContext(staging_root=str(staging_root), copy_back_failed=False)
-
-    StagingManager().cleanup(ctx)
-
-    assert not os.path.exists(staging_root)

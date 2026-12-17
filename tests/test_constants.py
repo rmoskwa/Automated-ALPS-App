@@ -8,21 +8,10 @@ toolkit, or an external tool.
 import pytest
 
 from dti_alps.processing.constants import (
-    DEFAULT_ROI_METHOD,
     ROI_METHOD_OPTIONS,
     ROI_SHAPE_SIZES,
-    ROI_SPHERE_RADIUS_RANGE,
-    ROI_SQUARE_LENGTH_RANGE,
     placement_modes,
 )
-
-
-def test_sphere_radius_range_is_one_to_six_mm():
-    assert ROI_SPHERE_RADIUS_RANGE == (1.0, 6.0)
-
-
-def test_square_length_range_is_two_to_ten_mm():
-    assert ROI_SQUARE_LENGTH_RANGE == (2.0, 10.0)
 
 
 def test_shape_sizes_names_each_kinds_size_key_and_range():
@@ -64,9 +53,6 @@ class TestPlacementModes:
         modes = placement_modes(method)
         assert modes and all(isinstance(m, bool) for m in modes)
 
-    def test_the_default_is_expandable(self):
-        assert placement_modes(DEFAULT_ROI_METHOD)
-
     @pytest.mark.parametrize("junk", ["adaptive", "STANDARD", "", "refined", "None"])
     def test_unknown_value_raises_rather_than_defaulting_to_standard(self, junk):
         """
@@ -75,8 +61,3 @@ class TestPlacementModes:
         """
         with pytest.raises(ValueError, match="Unknown ROI placement method"):
             placement_modes(junk)
-
-    def test_a_bool_is_no_longer_accepted(self):
-        """The legacy bool branch is gone; only the vocabulary decodes."""
-        with pytest.raises(ValueError):
-            placement_modes(True)

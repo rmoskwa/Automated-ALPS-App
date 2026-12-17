@@ -129,24 +129,14 @@ class TestFslCheck:
         assert available is False
         assert missing == [cmd]
 
-    def test_topup_is_not_demanded_on_the_standard_route(self, fake_path):
-        """dwifslpreproc finds topup by its own means; requiring it fails good installs."""
-        fake_path(*ALL_FSL)
-
-        assert check_fsl_available() == (True, [])
-
 
 class TestVariantMatchingIsPerCommand:
     """
     The variant list used to include the literal ``eddy_openmp`` for *every*
     command, so `topup` and `applytopup` were reported present whenever
-    `eddy_openmp` happened to be installed. Variants are per-command now.
+    `eddy_openmp` happened to be installed. Variants are per-command now. Which
+    eddy builds satisfy ``eddy`` is tested in ``test_eddy_resolution.py``.
     """
-
-    def test_eddy_openmp_satisfies_eddy(self, fake_path):
-        fake_path(*ALL_FSL, "eddy_openmp")
-
-        assert check_fsl_available(use_synb0=True) == (True, [])
 
     def test_eddy_openmp_does_not_satisfy_another_command(self, fake_path):
         """The bug, in the direction that produced a false pass."""
@@ -156,11 +146,6 @@ class TestVariantMatchingIsPerCommand:
 
         assert available is False
         assert missing == ["flirt"]
-
-    def test_cuda_variant_is_accepted(self, fake_path):
-        fake_path(*ALL_FSL, "eddy_cuda")
-
-        assert check_fsl_available(use_synb0=True) == (True, [])
 
     def test_fsl_prefixed_variant_is_accepted(self, fake_path):
         fake_path(*[c for c in ALL_FSL if c != "fslmaths"], "fslfslmaths")
@@ -191,15 +176,6 @@ class TestPreflight:
         assert preflight(use_synb0=True) == ["eddy"]
 
 
-PREPROCESSING_AND_FITTING = [
-    "dwidenoise",
-    "mrdegibbs",
-    "dwifslpreproc",
-    "dwi2tensor",
-    "tensor2metric",
-]
-
-
 class TestPreflightForAFittedStartPoint:
     """An ROI-only run is asked only for the tools it uses."""
 
@@ -212,11 +188,6 @@ class TestPreflightForAFittedStartPoint:
         fake_path(*ALL_FSL)
 
         assert preflight(start_from="fitted", reuses_warp=False) == ["dwi2mask"]
-
-    def test_without_a_warp_no_preprocessing_or_fitting_tool_is_required(self, fake_path):
-        fake_path(*ALL_FSL, "dwi2mask")
-
-        assert preflight(start_from="fitted", reuses_warp=False) == []
 
     @pytest.mark.parametrize("reuses_warp", [True, False])
     @pytest.mark.parametrize("cmd", ALL_FSL)

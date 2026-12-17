@@ -1,11 +1,10 @@
 """
-Unit tests for the tk-free input/form model (gui/form_model.py).
+Unit tests for the toolkit-free input/form model (gui/form_model.py).
 
 These build ``FormState`` fixtures and assert the resulting
 ``BatchState``/``OutputConfig``/``roi_shapes``/CLI-option dicts and
-``Readiness`` — no Tkinter or PySide6 object is named and the window is never
-instantiated. This suite is the regression net across the eventual Tk->Qt swap,
-mirroring ``test_result_model.py`` for the output side.
+``Readiness`` — no PySide6 object is named and the window is never
+instantiated. Mirrors ``test_result_model.py`` for the output side.
 """
 
 import shutil
@@ -81,8 +80,8 @@ from dti_alps.processing.fitted_maps import (
     output_enters_fitted_inputs,
 )
 from dti_alps.processing.state import BatchConfig, BatchState, OutputConfig, PipelineState
-from dti_alps.processing.validators import is_readout_valid, validate_runnable
-from tests.test_fitted_maps import DWI_NAMES, LAB_SUFFIXES, PAS_SUFFIXES, make_folder, save_map
+from dti_alps.processing.validators import validate_runnable
+from tests.fitted_folders import DWI_NAMES, LAB_SUFFIXES, PAS_SUFFIXES, make_folder, save_map
 
 
 def _valid_subject(subject_id: str = "sub-01") -> SubjectFiles:
@@ -365,19 +364,6 @@ class TestComputeReadiness:
         assert r.can_run is False
         assert r.synb0_dir_valid is False
 
-    def test_synb0_mode_with_dir_ready(self):
-        form = FormState(output_dir="/out", use_synb0=True, synb0_output_dir_raw="/synb0")
-        r = compute_readiness(form, [_valid_subject()])
-        assert r.can_run is True
-        assert r.synb0_dir_valid is True
-
-    def test_non_synb0_mode_ignores_synb0_dir(self):
-        """Outside synB0 mode a blank synB0 dir does not block."""
-        form = FormState(output_dir="/out", use_synb0=False, synb0_output_dir_raw="")
-        r = compute_readiness(form, [_valid_subject()])
-        assert r.synb0_dir_valid is True
-        assert r.can_run is True
-
     def test_missing_tools_block_an_otherwise_ready_form(self):
         """A broken PATH disables Run, as it exits 3 on the CLI."""
         r = compute_readiness(self._ready_form(), [_valid_subject()], ["fnirt"])
@@ -386,11 +372,6 @@ class TestComputeReadiness:
         # The form itself is faultless -- only the environment fails.
         assert r.has_subjects is True
         assert r.has_output_dir is True
-
-    def test_tools_default_to_available(self):
-        """Callers that never probe PATH keep today's behaviour."""
-        r = compute_readiness(self._ready_form(), [_valid_subject()])
-        assert r.tools_available is True
 
 
 class TestComputeBlockers:
@@ -438,11 +419,6 @@ class TestComputeBlockers:
             Blocker("synB0 output folder not set", NAV_SYNB0),
             Blocker("Add at least one ROI shape", NAV_ROI),
         ]
-
-    def test_empty_roi_shapes_blockers_agree_with_readiness(self):
-        form = FormState(output_dir="/out", readout_auto=True, roi_shapes=())
-        subjects = [_valid_subject()]
-        assert (compute_blockers(form, subjects) == []) is compute_readiness(form, subjects).can_run
 
     def test_synb0_dir_row_only_in_synb0_mode(self):
         form = FormState(output_dir="/out", use_synb0=True, synb0_output_dir_raw="")
@@ -505,43 +481,24 @@ class TestComputeBlockers:
             Blocker("1 subject has no reverse PE image (RPE scheme 'pair')", NAV_DATA_INPUT)
         ]
 
-    def test_blocker_empty_iff_readiness_can_run_for_reverse_pe(self):
-        form = FormState(output_dir="/out", readout_auto=True, rpe_scheme="pair")
-        subjects = [_valid_subject()]
-        assert (compute_blockers(form, subjects) == []) is compute_readiness(form, subjects).can_run
-
-    def test_blocker_empty_iff_readiness_can_run(self):
+    @pytest.mark.parametrize(
+        "form_kwargs, missing_tools",
+        [
+            pytest.param({}, (), id="ready"),
+            pytest.param({"roi_shapes": ()}, (), id="no-roi-shapes"),
+            pytest.param({"rpe_scheme": "pair"}, (), id="pair-without-reverse-pe"),
+            pytest.param({"use_synb0": True}, (), id="synb0-without-dir"),
+            pytest.param({"readout_auto": False, "readout_raw": "junk"}, (), id="bad-readout"),
+            pytest.param({}, ("fnirt",), id="missing-tools"),
+        ],
+    )
+    def test_blockers_empty_iff_readiness_can_run(self, form_kwargs, missing_tools):
         """The strip empties exactly when the Run button would enable."""
-        form = FormState(output_dir="/out", readout_auto=True)
+        form = FormState(**{"output_dir": "/out", "readout_auto": True, **form_kwargs})
         subjects = [_valid_subject()]
-        assert (compute_blockers(form, subjects) == []) is compute_readiness(form, subjects).can_run
-
-    def test_blocker_empty_iff_readiness_can_run_with_missing_tools(self):
-        """The invariant holds for the environment condition too, not just the form."""
-        form = FormState(output_dir="/out", readout_auto=True)
-        subjects = [_valid_subject()]
-        missing = ["fnirt"]
-        assert (compute_blockers(form, subjects, missing) == []) is compute_readiness(
-            form, subjects, missing
-        ).can_run
-
-
-class TestReadoutValidityInversionGuard:
-    """
-    Guard against the Decision-4 inversion: the button check must NOT be the
-    coerce-to-default resolver. Auto mode is always valid; unparseable manual
-    input is invalid (where resolve_readout_time would return its default).
-    """
-
-    def test_auto_mode_always_valid(self):
-        assert is_readout_valid(True, "") is True
-        assert is_readout_valid(True, "garbage") is True
-
-    def test_manual_unparseable_is_invalid(self):
-        assert is_readout_valid(False, "garbage") is False
-
-    def test_manual_parseable_is_valid(self):
-        assert is_readout_valid(False, "0.05") is True
+        assert (compute_blockers(form, subjects, list(missing_tools)) == []) is (
+            compute_readiness(form, subjects, list(missing_tools)).can_run
+        )
 
 
 class TestRoiAndAlpsMethodDefaultsAgree:
@@ -642,13 +599,6 @@ class TestGuiToProtocolConvergence:
 
         for name in sorted(PROTOCOL_FIELDS):
             assert getattr(reloaded, name) == getattr(exported, name), name
-
-    def test_the_two_configs_describe_one_analysis(self, tmp_path):
-        exported = build_batch_state(self._fully_populated_form(), []).config
-        path = tmp_path / "study-protocol.json"
-        write_protocol(path, exported)
-
-        assert protocol_hash(read_protocol(path)) == protocol_hash(exported)
 
     def test_the_exported_file_carries_no_paths_from_this_machine(self, tmp_path):
         """User story 4: commit it beside the analysis code and hand it over."""
@@ -874,10 +824,6 @@ class TestFittedPatternEdit:
     def test_patterns_left_as_they_were_search_for_nothing(self):
         assert changed_pattern_roles(DEFAULT_PATTERNS, dict(DEFAULT_PATTERNS)) == ()
 
-    def test_the_default_patterns_are_the_engines(self):
-        assert FormState().fitted_patterns == DEFAULT_PATTERNS
-        assert list(FormState().fitted_patterns) == list(ROLES)
-
     def test_an_edit_changes_that_roles_pattern_only(self):
         patterns = with_fitted_pattern(FormState().fitted_patterns, "FA", " dti_FA.nii.gz ")
 
@@ -954,9 +900,6 @@ class TestFittedRowVisibility:
             for rows in (EMPTY_FITTED_ROWS, self.WARP_ROWS):
                 form = _fitted_form(alps_method="ALPS-LAB", fitted_rows=rows, reuse_warp=reuse_warp)
                 assert visible_fitted_roles(form) == shown
-
-    def test_warp_reuse_is_off_until_asked_for(self):
-        assert FormState().reuse_warp is False
 
     @pytest.mark.parametrize("rows", [EMPTY_FITTED_ROWS, WARP_ROWS], ids=["no_warp", "warp"])
     def test_reusing_the_warp_the_run_reads_it_and_the_mask(self, rows):
@@ -1554,12 +1497,6 @@ class TestFittedFolderViews:
         assert _statuses(_list_form(folders, reuse_warp=True)) == ["OK", "1 missing"]
         assert _statuses(_list_form(folders, reuse_warp=False)) == ["3 missing", "OK"]
 
-    def test_no_brain_mask_is_no_issue(self, tmp_path):
-        """The one optional role: the run goes ahead without it."""
-        folders = _study(tmp_path, "sub-01", "sub-02")
-
-        assert _statuses(_list_form(folders, reuse_warp=True)) == ["OK", "OK"]
-
     def test_a_single_folders_status_follows_its_rows(self, tmp_path):
         """With one folder the rows are the input, a file picked by hand included."""
         (a,) = _study(tmp_path, "sub-01")
@@ -1615,14 +1552,6 @@ class TestFittedFolderReadiness:
         assert _fitted_blockers(form) == _data_input("2 folders have issues")
         assert _fitted_readiness(form).can_run is False
         assert _fitted_readiness(form).all_subjects_valid is False
-
-    def test_one_folder_with_an_issue_is_worded_in_the_singular(self, tmp_path):
-        (a,) = _study(tmp_path, "a")
-        (b,) = _study(tmp_path, "b", suffixes=("V1",))
-
-        assert _fitted_blockers(_list_form([a, b], reuse_warp=True)) == _data_input(
-            "1 folder has issues"
-        )
 
     def test_the_first_folders_rows_do_not_add_blockers_of_their_own(self, tmp_path):
         (a,) = _study(tmp_path, "a", suffixes=("V1",))

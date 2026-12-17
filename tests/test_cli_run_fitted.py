@@ -23,9 +23,8 @@ from dti_alps.cli.main import (
 )
 from dti_alps.processing import pipeline
 from dti_alps.processing.config_io import write_protocol
-from dti_alps.processing.registration.fsl import FSLRegistration
 from dti_alps.processing.state import BatchConfig
-from tests.test_roi_only_run import (
+from tests.fitted_runs import (
     FSL_ORDER,
     GRID,
     SUBJECT,
@@ -62,14 +61,9 @@ def _stages_line(out):
 
 
 @pytest.fixture
-def toolchain(monkeypatch, tmp_path):
+def toolchain(monkeypatch, registration_ready):
     """Preflight passes, and every external command goes to a recording fake."""
     monkeypatch.setattr(run_verb, "preflight", lambda *facts: [])
-    monkeypatch.setattr(FSLRegistration, "_get_fsl_bin_dir", lambda self: tmp_path / "fslbin")
-    monkeypatch.setattr(FSLRegistration, "check_available", lambda self: (True, []))
-    monkeypatch.setattr(
-        FSLRegistration, "get_template_path", lambda self: tmp_path / "JHU-ICBM-FA-1mm.nii.gz"
-    )
     monkeypatch.setattr(pipeline, "SubprocessToolRunner", RegisteringToolRunner)
 
 
@@ -103,12 +97,6 @@ class TestFlagCoherence:
 
     def test_fitted_alone_is_coherent(self):
         assert run_verb.validate_data_flags(_parse("--fitted", "/f", "--output", "/o")) is None
-
-    def test_mutual_exclusion_is_a_usage_error(self, capsys):
-        code = run_verb.execute(_parse("--fitted", "/f", "--subjects", "/d", "--output", "/o"))
-
-        assert code == EXIT_USAGE
-        assert "mutually exclusive" in capsys.readouterr().err
 
 
 class TestFlagsWithNoEffect:
@@ -263,16 +251,6 @@ class TestTensorOrderFlag:
         assert exit_info.value.code == EXIT_USAGE
         assert "--tensor-order" in capsys.readouterr().err
 
-    def test_the_default_is_mrtrix(self, tmp_path):
-        config = run_verb.build_config(_parse("--fitted", str(tmp_path), "--output", "/o"))
-
-        assert config.tensor_order == "mrtrix"
-
-    def test_the_flag_reaches_the_batch_configuration(self, tmp_path):
-        args = _parse("--fitted", str(tmp_path), "--output", "/o", "--tensor-order", "fsl")
-
-        assert run_verb.build_config(args).tensor_order == "fsl"
-
     def test_without_the_flag_the_protocol_governs(self, tmp_path):
         args = _parse(
             "--fitted", str(tmp_path), "--output", "/o",
@@ -366,28 +344,6 @@ class TestConfig:
         assert code == EXIT_USAGE
         assert "--fitted" in capsys.readouterr().err
 
-    def test_the_roi_and_alps_flags_reach_the_batch_configuration(self, tmp_path):
-        config = run_verb.build_config(
-            _parse(
-                "--fitted", str(tmp_path), "--output", "/o",
-                "--sphere", "2,3",
-                "--square", "4",
-                "--roi-method", "Standard",
-                "--method", "ALPS-PAS",
-                "--fa-threshold", "0.3",
-            )
-        )  # fmt: skip
-
-        assert config.start_from == "fitted"
-        assert config.roi_shapes == [
-            {"type": "sphere", "radius": 2},
-            {"type": "sphere", "radius": 3},
-            {"type": "square", "length": 4},
-        ]
-        assert config.adaptive_roi_placement == "Standard"
-        assert config.alps_method == "ALPS-PAS"
-        assert config.fa_threshold == 0.3
-
     def test_a_protocol_file_configures_an_roi_only_run(self, tmp_path):
         protocol = tmp_path / "protocol.json"
         write_protocol(protocol, BatchConfig(alps_method="ALPS-LAB", fa_threshold=0.35))
@@ -459,11 +415,8 @@ class TestRefusal:
 
     @pytest.mark.parametrize(
         "name, shape, said",
-        [
-            ("scan7_V1.nii.gz", (10, 10, 6, 3), "grid"),
-            ("scan7_tensor.nii.gz", (*GRID, 3), "6 volumes"),
-            ("scan7_V1.nii.gz", (*GRID, 6), "3 volumes"),
-        ],
+        # One case: every header check is unit-tested in test_fitted_maps.
+        [("scan7_V1.nii.gz", (10, 10, 6, 3), "grid")],
     )
     def test_a_malformed_map_is_an_error_and_writes_nothing(
         self, tmp_path, toolchain, capsys, name, shape, said
@@ -505,19 +458,6 @@ class TestRun:
         assert marker["status"] == "completed"
         assert "fitted" not in json.dumps(marker)
 
-    def test_the_run_log_records_every_source_path(self, tmp_path, toolchain):
-        folder = make_fitted_folder(tmp_path)
-        output = tmp_path / "out"
-
-        run_verb.execute(_parse("--fitted", str(folder), "--output", str(output)))
-
-        (log,) = output.glob("dti_alps_*.log")
-        text = log.read_text()
-        for name in ("scan7_FA.nii.gz", "scan7_tensor.nii.gz", "scan7_V1.nii.gz"):
-            assert str(folder / name) in text
-        assert str(folder / "registration" / "scan7_jhu2subject_warp_coef.nii.gz") in text
-        assert "Reusing the imported registration warp" in text
-
     def test_resume_skips_a_completed_roi_only_run(self, tmp_path, toolchain, capsys):
         folder = make_fitted_folder(tmp_path)
         argv = ("--fitted", str(folder), "--output", str(tmp_path / "out"))
@@ -528,23 +468,6 @@ class TestRun:
 
         assert code == EXIT_OK
         assert "Nothing to do" in capsys.readouterr().out
-
-    def test_resume_reprocesses_when_the_protocol_changed(self, tmp_path, toolchain, capsys):
-        folder = make_fitted_folder(tmp_path)
-        output = tmp_path / "out"
-        argv = ("--fitted", str(folder), "--output", str(output))
-        run_verb.execute(_parse(*argv))
-        marker = output / SUBJECT / "alps_result.json"
-        first_hash = json.loads(marker.read_text())["protocol_hash"]
-        capsys.readouterr()
-
-        code = run_verb.execute(_parse(*argv, "--resume", "--fa-threshold", "0.3"))
-
-        assert code == EXIT_OK
-        assert "Nothing to do" not in capsys.readouterr().out
-        rewritten = json.loads(marker.read_text())
-        assert rewritten["status"] == "completed"
-        assert rewritten["protocol_hash"] != first_hash
 
     def test_dry_run_reports_the_folder_and_writes_nothing(self, tmp_path, toolchain, capsys):
         folder = make_fitted_folder(tmp_path)

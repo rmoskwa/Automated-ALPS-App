@@ -1,12 +1,10 @@
 """
 Byte-level characterization of the batch ALPS-results CSV.
 
-The safety net for ``BatchRunner``'s two CSV-writing paths -- the single-file
-``_write_single_csv`` (backward-compat) and the per-shape ``_write_shape_csv``.
-It pins the *exact* bytes they emit today (CRLF line terminators, ``.6f`` cells,
-blank cells for missing values) for the LAB, PAS, and Both methods. Landed green
-on the current hand-rolled writer (commit 2); held byte-for-byte when the writer
-is repointed onto ``results_layout.write_alps_csv`` (commit 4).
+Covers ``BatchRunner``'s two CSV-writing paths -- the single-file
+``_write_single_csv`` and the per-shape ``_write_shape_csv``. The writer's format
+(headers per method, CRLF, ``.6f`` cells) is ``results_layout.write_alps_csv``'s
+and is tested there; these tests pin what BatchRunner feeds it.
 
 The single-file path reads each ``SubjectResult``'s primary fields; the per-shape
 path reads its ``alps_results_by_shape`` dict -- both pinned here so a wrong field
@@ -39,14 +37,6 @@ _LAB_HEADER = [
     "Status",
     "Error",
 ]
-_PAS_HEADER = [
-    "Filename",
-    "Left Hemisphere ALPS-PAS",
-    "Right Hemisphere ALPS-PAS",
-    "Combined ALPS-PAS",
-    "Status",
-    "Error",
-]
 _BOTH_HEADER = [
     "Filename",
     "Left Hemisphere ALPS-LAB",
@@ -61,42 +51,6 @@ _BOTH_HEADER = [
 
 
 # --- single-file path (_write_single_csv reads the primary fields) ----------
-
-
-def test_single_csv_lab_bytes(tmp_path):
-    results = [
-        SubjectResult(
-            subject_id="sub-01",
-            folder_path="/d/01",
-            status="completed",
-            alps_lab_left=1.1,
-            alps_lab_right=1.2,
-            alps_lab_bilateral=1.15,
-        )
-    ]
-    _runner("ALPS-LAB", results, str(tmp_path))._write_single_csv("ALPS-LAB")
-
-    assert (tmp_path / "alps_results.csv").read_bytes() == _expected_bytes(
-        _LAB_HEADER, [["sub-01", "1.100000", "1.200000", "1.150000", "completed", ""]]
-    )
-
-
-def test_single_csv_pas_bytes(tmp_path):
-    results = [
-        SubjectResult(
-            subject_id="sub-02",
-            folder_path="/d/02",
-            status="completed",
-            alps_pas_left=0.9,
-            alps_pas_right=0.95,
-            alps_pas_bilateral=0.925,
-        )
-    ]
-    _runner("ALPS-PAS", results, str(tmp_path))._write_single_csv("ALPS-PAS")
-
-    assert (tmp_path / "alps_results.csv").read_bytes() == _expected_bytes(
-        _PAS_HEADER, [["sub-02", "0.900000", "0.950000", "0.925000", "completed", ""]]
-    )
 
 
 def test_single_csv_both_bytes_with_failed_row(tmp_path):

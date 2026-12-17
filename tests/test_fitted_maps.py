@@ -8,17 +8,14 @@ driven from the batch route in ``tests/test_roi_only_run.py``.
 
 from pathlib import Path
 
-import nibabel as nib
 import numpy as np
 import pytest
 
 from dti_alps.processing.discovery import SubjectFiles
 from dti_alps.processing.fitted_maps import (
     AMBIGUOUS,
-    DEFAULT_PATTERNS,
     FOUND,
     MISSING,
-    ROLES,
     FittedMapsError,
     check_fitted_run,
     discover_fitted_inputs,
@@ -28,44 +25,16 @@ from dti_alps.processing.fitted_maps import (
     run_roles,
 )
 from dti_alps.processing.state import BatchConfig
-
-LAB_SUFFIXES = ("FA", "tensor", "V1")
-PAS_SUFFIXES = ("L2", "L3", "V2", "V3")
-WARP = "jhu2subject_warp_coef"
-DWI_NAMES = ("dwi_preproc.nii.gz", "bvecs_preproc", "bvals_preproc")
-DWI_SUFFIXES = ("dwi_preproc", "bvecs_preproc", "bvals_preproc")
-GRID = (4, 5, 6)
-AFFINE = np.diag([2.0, 2.0, 2.0, 1.0])
-# How many volumes each map holds; a suffix not listed is a single volume.
-VOLUMES = {"tensor": 6, "V1": 3, "V2": 3, "V3": 3}
-
-
-def save_map(path, grid=GRID, volumes=None, affine=AFFINE):
-    """Write an image of zeros: 3D when ``volumes`` is None, else 4D."""
-    shape = grid if volumes is None else (*grid, volumes)
-    nib.save(nib.Nifti1Image(np.zeros(shape, dtype=np.float32), affine), str(path))
-
-
-def make_folder(
-    tmp_path, suffixes=LAB_SUFFIXES + PAS_SUFFIXES, warp=True, prefix="scan7", dwi=DWI_NAMES
-):
-    """
-    A fitted-maps folder named with the pipeline's suffixes: well-formed maps
-    on one grid, and empty files for everything else.
-
-    With a warp it holds no preprocessed DWI; without one it holds the ``dwi``
-    names given.
-    """
-    folder = tmp_path / "fitted" / "sub-01"
-    folder.mkdir(parents=True)
-    for suffix in suffixes:
-        save_map(folder / f"{prefix}_{suffix}.nii.gz", volumes=VOLUMES.get(suffix))
-    for name in () if warp else dwi:
-        (folder / f"{prefix}_{name}").write_bytes(b"")
-    if warp:
-        (folder / "registration").mkdir()
-        (folder / "registration" / f"{prefix}_{WARP}.nii.gz").write_bytes(b"")
-    return folder
+from tests.fitted_folders import (
+    DWI_NAMES,
+    DWI_SUFFIXES,
+    LAB_SUFFIXES,
+    PAS_SUFFIXES,
+    VOLUMES,
+    WARP,
+    make_folder,
+    save_map,
+)
 
 
 def statuses(discovery):
@@ -73,38 +42,6 @@ def statuses(discovery):
 
 
 class TestDiscovery:
-    def test_the_roles_are_fixed_and_ordered(self):
-        assert ROLES == (
-            "FA",
-            "tensor",
-            "V1",
-            "L2",
-            "L3",
-            "V2",
-            "V3",
-            "warp",
-            "brain_mask",
-            "dwi_preproc",
-            "bvecs_preproc",
-            "bvals_preproc",
-        )
-
-    def test_the_default_patterns_are_the_pipelines_own_names(self):
-        assert DEFAULT_PATTERNS == {
-            "FA": "*_FA.nii.gz",
-            "tensor": "*_tensor.nii.gz",
-            "V1": "*_V1.nii.gz",
-            "L2": "*_L2.nii.gz",
-            "L3": "*_L3.nii.gz",
-            "V2": "*_V2.nii.gz",
-            "V3": "*_V3.nii.gz",
-            "warp": "registration/*_jhu2subject_warp_coef.nii.gz",
-            "brain_mask": "registration/*_brain_mask.nii.gz",
-            "dwi_preproc": "*_dwi_preproc.nii.gz",
-            "bvecs_preproc": "*_bvecs_preproc",
-            "bvals_preproc": "*_bvals_preproc",
-        }
-
     def test_a_complete_folder(self, tmp_path):
         folder = make_folder(tmp_path)
 
@@ -112,14 +49,8 @@ class TestDiscovery:
 
         assert statuses(discovery) == dict.fromkeys(LAB_SUFFIXES + PAS_SUFFIXES, FOUND)
         assert discovery.reuses_warp is True
+        assert discovery.registration_inputs == ()
         assert discovery.complete is True
-
-    def test_found_files_carry_their_path(self, tmp_path):
-        folder = make_folder(tmp_path)
-
-        fa = discover_fitted_inputs(str(folder), "ALPS-LAB")["FA"]
-
-        assert (fa.role, fa.path) == ("FA", str(folder / "scan7_FA.nii.gz"))
 
     def test_paths_maps_each_found_role_to_its_file(self, tmp_path):
         folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
@@ -222,14 +153,6 @@ class TestDiscovery:
 
         assert discovery.complete is True
         assert discovery["FA"].path == str(folder / "scan7_FA.nii.gz")
-
-    def test_with_a_warp_the_dwi_and_gradients_are_not_required(self, tmp_path):
-        folder = make_folder(tmp_path)
-
-        discovery = discover_fitted_inputs(str(folder), "Both")
-
-        assert discovery.registration_inputs == ()
-        assert discovery.complete is True
 
     def test_without_a_warp_the_dwi_and_gradients_are_required(self, tmp_path):
         folder = make_folder(tmp_path, warp=False)
@@ -409,13 +332,6 @@ class TestInspection:
 
         assert inspect_fitted_inputs(inputs, method).missing == PAS_SUFFIXES
 
-    def test_with_a_warp_the_dwi_and_gradients_are_not_required(self, tmp_path):
-        inputs = scattered_inputs(tmp_path)
-
-        inspection = inspect_fitted_inputs(inputs, "Both")
-
-        assert not set(DWI_SUFFIXES) & set(inspection.missing)
-
     def test_without_a_warp_the_dwi_and_gradients_are_required(self, tmp_path):
         inputs = scattered_inputs(tmp_path, warp=False)
 
@@ -475,11 +391,6 @@ class TestInspection:
 
 
 class TestHeaderChecks:
-    def test_well_formed_inputs_have_no_header_problems(self, tmp_path):
-        inputs = scattered_inputs(tmp_path)
-
-        assert inspect_fitted_inputs(inputs, "Both").header_problems == ()
-
     def test_a_map_on_another_grid_is_named(self, tmp_path):
         inputs = scattered_inputs(tmp_path)
         save_map(inputs["V1"], grid=(4, 5, 7), volumes=3)
@@ -627,11 +538,10 @@ class TestCheckFittedRun:
             check_fitted_run(config, subject, discovery)
 
     @pytest.mark.parametrize("role", ["FA", "tensor", "warp"])
-    @pytest.mark.parametrize("where", ["folder", "parent", "inside"])
-    def test_output_must_not_be_any_source_directory(self, tmp_path, role, where):
+    def test_output_must_not_be_inside_any_source_directory(self, tmp_path, role):
+        """Every role's directory is guarded; folder/parent/inside is covered above."""
         inputs = scattered_inputs(tmp_path)
-        source = Path(inputs[role]).parent
-        output = {"folder": source, "parent": source.parent, "inside": source / "results"}[where]
+        output = Path(inputs[role]).parent / "results"
         config = BatchConfig(start_from="fitted", output_dir=str(output))
 
         with pytest.raises(FittedMapsError, match="output directory"):
@@ -664,11 +574,6 @@ class TestOutputEntersFittedInputs:
         output = {"folder": source, "parent": source.parent, "inside": source / "results"}[where]
 
         assert output_enters_fitted_inputs(str(output), inputs, "sub-01") == str(source)
-
-    def test_none_for_an_output_directory_elsewhere(self, tmp_path):
-        inputs = scattered_inputs(tmp_path)
-
-        assert output_enters_fitted_inputs(str(tmp_path / "out"), inputs, "sub-01") is None
 
     def test_none_for_a_sibling_of_the_source_directories(self, tmp_path):
         """``tmp_path`` is the parent of maps/ and reg/, but out/ beside them is not."""

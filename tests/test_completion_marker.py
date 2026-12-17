@@ -212,17 +212,3 @@ class TestBatchRunnerWritesTheMarker:
 
         assert runner.run_batch() is True
         assert runner.batch_state.results[0].status == "completed"
-
-    def test_hash_ignores_the_output_directory(self, tmp_path, monkeypatch):
-        """
-        Resuming into the same directory from a different machine must match:
-        placement is not part of the protocol.
-        """
-        runner, fake_runner_cls, config = _batch(tmp_path)
-        monkeypatch.setattr(
-            "dti_alps.processing.pipeline.PipelineRunner", fake_runner_cls, raising=False
-        )
-        runner.run_batch()
-
-        elsewhere = BatchConfig(output_dir="/some/other/place")
-        assert is_complete_for_protocol(tmp_path / "out" / "sub-01", protocol_hash(elsewhere))

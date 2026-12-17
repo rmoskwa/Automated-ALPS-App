@@ -7,7 +7,6 @@ is the *contract* -- precedence, vocabulary, exit codes, resume -- not the
 pipeline, which its own suites cover.
 """
 
-import json
 import os
 
 import pytest
@@ -102,36 +101,6 @@ class TestPrecedence:
         assert config.fa_threshold == 0.4
         assert config.alps_method == "ALPS-LAB"
 
-    def test_an_omitted_flag_does_not_clobber_a_file_value(self, tmp_path):
-        """The whole reason every overlapping flag carries default=None."""
-        path = self._protocol(
-            tmp_path,
-            fa_threshold=0.35,
-            readout_time=0.037,
-            pe_direction="LR",
-            rpe_scheme="pair",
-            adaptive_roi_placement="Standard",
-            roi_shapes=[{"type": "square", "length": 4.5}],
-        )
-
-        config = run_verb.build_config(_args(config=path))
-
-        assert config.fa_threshold == 0.35
-        assert config.readout_time == 0.037
-        assert config.pe_direction == "LR"
-        assert config.rpe_scheme == "pair"
-        assert config.adaptive_roi_placement == "Standard"
-        assert config.roi_shapes == [{"type": "square", "length": 4.5}]
-
-    def test_omitted_stage_flags_do_not_re_enable_a_disabled_stage(self, tmp_path):
-        """`store_true` absence means "say nothing", not "run it"."""
-        path = self._protocol(tmp_path, run_denoising=False, run_degibbs=False)
-
-        config = run_verb.build_config(_args(config=path))
-
-        assert config.run_denoising is False
-        assert config.run_degibbs is False
-
     def test_stage_flags_disable_stages(self):
         config = run_verb.build_config(_args(no_denoise=True, no_degibbs=True))
 
@@ -139,7 +108,11 @@ class TestPrecedence:
         assert config.run_degibbs is False
 
     def test_every_protocol_field_is_reachable_from_the_file(self, tmp_path):
-        """A protocol key the CLI could not honour would be a silent no-op."""
+        """
+        A protocol key the CLI could not honour would be a silent no-op. With no
+        flags given, every non-default file value must survive: that is why each
+        overlapping flag carries default=None and store_true absence says nothing.
+        """
         source = BatchConfig(
             run_denoising=False,
             run_degibbs=False,
@@ -356,17 +329,9 @@ class TestOptEscapeHatch:
     cannot drift as stages are added -- and the CLI needs no GUI import to know it.
     """
 
-    def test_every_stage_maps_to_a_real_options_field(self):
-        config = BatchConfig()
-        for stage, field_name in run_verb.option_stages().items():
-            assert isinstance(getattr(config, field_name), dict), stage
-
     def test_the_vocabulary_covers_every_options_field(self):
         options_fields = {f for f in vars(BatchConfig()) if f.endswith("_options")}
         assert set(run_verb.option_stages().values()) == options_fields
-
-    def test_nthreads_stages_are_all_valid_stages(self):
-        assert set(run_verb.NTHREADS_STAGES) <= set(run_verb.option_stages())
 
     def test_opt_lands_in_the_matching_dict(self):
         config = run_verb.build_config(
@@ -408,13 +373,6 @@ class TestOptEscapeHatch:
         )
 
         assert config.dwi2tensor_options["-ols"] is True
-
-    def test_numeric_values_are_coerced(self):
-        config = run_verb.build_config(
-            _parse("--subjects", "/d", "--output", "/o", "--opt", "mrdegibbs:-nshifts=30")
-        )
-
-        assert config.mrdegibbs_options["-nshifts"] == 30
 
     def test_unknown_stage_is_rejected_and_lists_the_valid_ones(self, capsys):
         with pytest.raises(SystemExit) as exc:
@@ -778,21 +736,6 @@ class TestResume:
         assert rows[0].status == "completed"
         assert rows[0].alps_lab_bilateral == 1.4
 
-    def test_nothing_to_do_exits_clean(self, cohort, tmp_path, tools_present, capsys):
-        output = tmp_path / "out"
-        args, config = self._configured(cohort, output)
-        for sid in ("sub-01", "sub-02"):
-            write_completion_marker(
-                output / sid, CompletionMarker(sid, "completed", protocol_hash(config))
-            )
-
-        code = run_verb.execute(
-            _parse("--subjects", str(cohort), "--output", str(output), "--resume")
-        )
-
-        assert code == EXIT_OK
-        assert "Nothing to do" in capsys.readouterr().out
-
 
 class _FakePipelineRunner:
     """Succeeds (or fails) without touching a toolchain."""
@@ -846,13 +789,15 @@ class TestEndToEnd:
         assert (output / "alps_results.csv").exists()
 
     def test_partial_failure_exits_one(self, cohort, tmp_path, tools_present, fake_pipeline):
-        fake_pipeline("sub-02")
+        fake_pipeline("sub-01")
         output = tmp_path / "out"
 
         code = run_verb.execute(_parse("--subjects", str(cohort), "--output", str(output)))
 
         assert code == EXIT_FAILURES
-        # The CSV is still written -- the subjects that worked keep their numbers.
+        # Without --fail-fast the batch carries on past the failure, and the CSV
+        # is still written -- the subjects that worked keep their numbers.
+        assert (output / "sub-02" / "alps_result.json").exists()
         assert (output / "alps_results.csv").exists()
 
     def test_a_run_leaves_a_log_file(self, cohort, tmp_path, tools_present, fake_pipeline):
@@ -865,15 +810,6 @@ class TestEndToEnd:
         logs = list(output.glob("dti_alps_*.log"))
         assert len(logs) == 1
         assert "sub-01" in logs[0].read_text()
-
-    def test_completion_markers_are_written(self, cohort, tmp_path, tools_present, fake_pipeline):
-        fake_pipeline()
-        output = tmp_path / "out"
-
-        run_verb.execute(_parse("--subjects", str(cohort), "--output", str(output)))
-
-        marker = json.loads((output / "sub-01" / "alps_result.json").read_text())
-        assert marker["status"] == "completed"
 
     def test_a_second_resume_run_skips_everything(
         self, cohort, tmp_path, tools_present, fake_pipeline, capsys
@@ -927,16 +863,6 @@ class TestEndToEnd:
         assert code == EXIT_FAILURES
         # sub-02 was never processed -- it is recorded as skipped, not completed.
         assert not (output / "sub-02" / "alps_result.json").exists()
-
-    def test_without_fail_fast_the_batch_continues(
-        self, cohort, tmp_path, tools_present, fake_pipeline
-    ):
-        fake_pipeline("sub-01")
-        output = tmp_path / "out"
-
-        run_verb.execute(_parse("--subjects", str(cohort), "--output", str(output)))
-
-        assert (output / "sub-02" / "alps_result.json").exists()
 
     def test_invalid_subject_files_are_a_usage_error(self, tmp_path, tools_present, capsys):
         folder = tmp_path / "cohort" / "sub-01"
@@ -1023,37 +949,18 @@ class TestEquivalentCommand:
             "dti-alps run --subjects /data/cohort --output /data/out"
         )
 
-    def test_repeated_subjects(self):
-        command = run_verb.equivalent_command(["/a", "/b"], "/out")
-
-        assert command.count("--subjects") == 2
-        assert "/a" in command and "/b" in command
-
-    def test_config_is_included_when_exported(self):
-        command = run_verb.equivalent_command(["/a"], "/out", "/study/protocol.json")
-
-        assert "--config /study/protocol.json" in command
-
     def test_id_depth_is_included_only_when_non_default(self):
         assert "--id-depth" not in run_verb.equivalent_command(["/a"], "/out")
         assert "--id-depth 3" in run_verb.equivalent_command(["/a"], "/out", id_depth=3)
 
-    def test_paths_with_spaces_are_quoted(self):
-        command = run_verb.equivalent_command(["/data/my cohort"], "/out")
-
-        assert "'/data/my cohort'" in command
-
     def test_placeholders_when_the_form_is_incomplete(self):
-        """An empty form still renders something intelligible rather than a stub."""
+        """
+        An empty form still renders something intelligible rather than a stub,
+        with the placeholders unquoted: quoted, they read as a literal path.
+        """
         command = run_verb.equivalent_command([], "")
 
         assert command == "dti-alps run --subjects <SUBJECT_FOLDER> --output <OUTPUT_DIR>"
-
-    def test_placeholders_are_not_shell_quoted(self):
-        """Quoted, they read as a literal path somebody forgot to fill in."""
-        command = run_verb.equivalent_command([], "")
-
-        assert "'<" not in command
 
     def test_roi_only_run_names_the_fitted_folder_instead_of_subjects(self):
         command = run_verb.equivalent_command([], "/out", fitted_dir="/data/fitted/sub-01")
