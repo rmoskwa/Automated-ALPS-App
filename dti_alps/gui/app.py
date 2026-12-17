@@ -1071,7 +1071,7 @@ class DTIALPSApplication(QMainWindow):
         folders_layout = QVBoxLayout(folders_group)
 
         self.subjects_tree = _HintedTree(
-            "No subjects yet. Use Add Folder\u2026 to add a folder of diffusion data: each run "
+            "No subjects yet. Use Add Folder to add a folder of diffusion data: each run "
             "needs a .nii.gz image with matching .bvec and .bval files."
         )
         self.subjects_tree.setColumnCount(4)
@@ -1086,7 +1086,7 @@ class DTIALPSApplication(QMainWindow):
         folders_layout.addWidget(self.subjects_tree, stretch=1)
 
         btn_row = QHBoxLayout()
-        add_btn = QPushButton("Add Folder...")
+        add_btn = QPushButton("Add Folder")
         add_btn.clicked.connect(self._add_subject_folder)
         btn_row.addWidget(add_btn)
         self.remove_subjects_btn = QPushButton("Remove Selected")
@@ -1094,7 +1094,7 @@ class DTIALPSApplication(QMainWindow):
         btn_row.addWidget(self.remove_subjects_btn)
         # Discovery only guesses the reverse-PE image from file names; this is
         # the GUI twin of the CLI's --rpe, for when the guess is wrong or absent.
-        self.set_rpe_btn = QPushButton("Set Reverse PE Image...")
+        self.set_rpe_btn = QPushButton("Set Reverse PE Image")
         self.set_rpe_btn.setToolTip(
             "Choose the reverse phase-encoding b=0 image for the selected subject(s).\n"
             "It is used when the RPE scheme is 'pair'; the Reverse PE Image column\n"
@@ -1111,7 +1111,7 @@ class DTIALPSApplication(QMainWindow):
 
         self.remove_subjects_action = QAction("Remove", self.subjects_tree)
         self.remove_subjects_action.triggered.connect(self._remove_selected_subjects)
-        self.set_rpe_action = QAction("Set Reverse PE Image...", self.subjects_tree)
+        self.set_rpe_action = QAction("Set Reverse PE Image", self.subjects_tree)
         self.set_rpe_action.triggered.connect(self._set_reverse_pe_for_selected)
         self.subjects_tree.addActions([self.remove_subjects_action, self.set_rpe_action])
         self.subjects_tree.setContextMenuPolicy(Qt.ActionsContextMenu)
@@ -1206,7 +1206,7 @@ class DTIALPSApplication(QMainWindow):
         self.output_dir_edit = QLineEdit()
         self.output_dir_edit.textChanged.connect(self._update_run_button_state)
         out.addWidget(self.output_dir_edit, 0, 1)
-        out_browse = QPushButton("Browse...")
+        out_browse = QPushButton("Browse")
         out_browse.clicked.connect(self._browse_output_dir)
         out.addWidget(out_browse, 0, 2)
 
@@ -1228,7 +1228,7 @@ class DTIALPSApplication(QMainWindow):
         box = QVBoxLayout(group)
 
         self.fitted_folders_tree = _HintedTree(
-            "No folders yet. Use Add Folder\u2026 to add a subject's folder of DTI-fitting "
+            "No folders yet. Use Add Folder to add a subject's folder of DTI-fitting "
             "output, or a folder holding several."
         )
         self.fitted_folders_tree.setColumnCount(3)
@@ -1248,7 +1248,7 @@ class DTIALPSApplication(QMainWindow):
         box.addWidget(self.fitted_folders_tree)
 
         row = QHBoxLayout()
-        add = QPushButton("Add Folder...")
+        add = QPushButton("Add Folder")
         add.setToolTip(
             "Add one subject's folder, or a folder holding several: when the FA name "
             "pattern matches nothing in the folder picked, every folder directly inside "
@@ -1415,7 +1415,7 @@ class DTIALPSApplication(QMainWindow):
         edit = QLineEdit()
         edit.editingFinished.connect(lambda r=role: self._on_fitted_path_edited(r))
         grid.addWidget(edit, grid_row, _FITTED_COL_FILE)
-        browse = QPushButton("Browse...")
+        browse = QPushButton("Browse")
         browse.setToolTip(
             "Pick this one file by hand. It is kept when the folder or the name pattern changes."
         )
@@ -1967,7 +1967,7 @@ class DTIALPSApplication(QMainWindow):
             value_widget = QLineEdit()
             value_widget.setEnabled(False)
             grid.addWidget(value_widget, row, 2)
-            browse_btn = QPushButton("Browse...")
+            browse_btn = QPushButton("Browse")
             browse_btn.setEnabled(False)
             if opt_type in ("file", "prefix"):
                 browse_btn.clicked.connect(
@@ -2324,7 +2324,7 @@ class DTIALPSApplication(QMainWindow):
         self.synb0_output_dir_edit = QLineEdit()
         self.synb0_output_dir_edit.textChanged.connect(self._update_run_button_state)
         out.addWidget(self.synb0_output_dir_edit, 0, 1)
-        synb0_browse = QPushButton("Browse...")
+        synb0_browse = QPushButton("Browse")
         synb0_browse.clicked.connect(self._browse_synb0_output_dir)
         out.addWidget(synb0_browse, 0, 2)
         out.setColumnStretch(1, 1)
@@ -2653,7 +2653,7 @@ class DTIALPSApplication(QMainWindow):
         self.staging_dir_edit = QLineEdit()
         self.staging_dir_edit.setEnabled(False)
         out.addWidget(self.staging_dir_edit, 2, 1)
-        self.staging_dir_browse_btn = QPushButton("Browse...")
+        self.staging_dir_browse_btn = QPushButton("Browse")
         self.staging_dir_browse_btn.setEnabled(False)
         self.staging_dir_browse_btn.clicked.connect(self._browse_staging_dir)
         out.addWidget(self.staging_dir_browse_btn, 2, 2)
@@ -2796,7 +2796,7 @@ class DTIALPSApplication(QMainWindow):
         layout.addWidget(blurb)
 
         row = QHBoxLayout()
-        export_btn = QPushButton("Export Protocol…")
+        export_btn = QPushButton("Export Protocol")
         export_btn.clicked.connect(self._export_protocol)
         row.addWidget(export_btn)
         row.addStretch()
@@ -2942,7 +2942,7 @@ class DTIALPSApplication(QMainWindow):
 
         # --- Load folder row ---------------------------------------------- #
         load_row = QHBoxLayout()
-        load_btn = QPushButton("Load Folder...")
+        load_btn = QPushButton("Load Folder")
         load_btn.clicked.connect(self._qr_load_folder)
         load_row.addWidget(load_btn)
         self.qr_folder_label = QLabel("No folder loaded.")
@@ -2993,7 +2993,7 @@ class DTIALPSApplication(QMainWindow):
         self.qr_cancel_btn.clicked.connect(self._qr_cancel)
         self.qr_cancel_btn.setEnabled(False)
         action_row.addWidget(self.qr_cancel_btn)
-        self.qr_save_btn = QPushButton("Save report as CSV…")
+        self.qr_save_btn = QPushButton("Save report as CSV")
         self.qr_save_btn.clicked.connect(self._qr_save_csv)
         self.qr_save_btn.setEnabled(False)
         action_row.addWidget(self.qr_save_btn)
