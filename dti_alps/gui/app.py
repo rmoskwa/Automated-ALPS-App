@@ -2655,7 +2655,8 @@ class DTIALPSApplication(QMainWindow):
 
     def _create_output_setup_page(self):
         page, content = self._scroll_page(
-            "Configure which output files to keep after processing.\n"
+            "Choose whether to stage inputs on local disk (raw DWI only) and which "
+            "output files to keep.\n"
             "By default, all intermediate and final outputs are saved.\n"
             "Uncheck files you don't need to save disk space."
         )
