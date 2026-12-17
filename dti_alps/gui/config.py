@@ -47,7 +47,7 @@ PE_DIRECTIONS = ["AP", "PA", "LR", "RL", "SI", "IS"]
 RPE_SCHEMES = {
     "none": "No reverse PE (eddy correction only)",
     "pair": "Reverse PE b=0 volumes provided",
-    "all": "All DWIs have opposing PE",
+    "all": "All diffusion volumes have opposing PE",
     "header": "PE info from image headers",
 }
 
@@ -94,8 +94,15 @@ FITTED_HIDDEN_PAGES = frozenset(
 
 # The Data Input "Start from" selector: label -> the protocol's ``start_from``.
 START_FROM_LABELS = {
-    "Raw DWI": START_FROM_RAW,
-    "Fitted maps (ROI-only)": START_FROM_FITTED,
+    "Full pipeline": START_FROM_RAW,
+    "ROI only (fitted maps)": START_FROM_FITTED,
+}
+# What each "Run:" option starts from and runs, shown as its tooltip.
+START_FROM_TOOLTIPS = {
+    START_FROM_RAW: (
+        "From raw diffusion data: preprocessing, tensor fit, registration and ROI analysis."
+    ),
+    START_FROM_FITTED: ("From maps already fitted elsewhere: registration and ROI analysis only."),
 }
 
 # The fitted-inputs "Tensor order" switch: label -> the protocol's ``tensor_order``.
@@ -138,7 +145,7 @@ DWIFSLPREPROC_OPTIONS = [
     ("-eddy_options", "string", "Extra eddy flags (e.g., --repol)", None),
     ("-topup_options", "string", "Extra topup flags", None),
     ("-topup_files", "prefix", "Pre-computed topup prefix", None),
-    ("-align_seepi", "flag", "Align SE-EPI to DWI", False),
+    ("-align_seepi", "flag", "Align SE-EPI to the diffusion data", False),
     ("-eddyqc_text", "dir", "Text QC output directory", None),
     ("-eddyqc_all", "dir", "Full QC output directory", None),
     ("-json_import", "file", "Import JSON metadata", None),
@@ -180,7 +187,7 @@ TENSOR2METRIC_MODULATE_CHOICES = ["none", "FA", "eigval"]
 # dwi2mask creates a brain mask from the preprocessed DWI data, which is then applied to FA
 DWI2MASK_INFO = {
     "description": "Brain mask extraction using MRtrix3's dwi2mask",
-    "input": "Preprocessed DWI data with bvecs/bvals",
+    "input": "Preprocessed diffusion data with bvecs/bvals",
     "output": "Binary brain mask",
     "note": "More reliable than BET2 for diffusion data",
 }

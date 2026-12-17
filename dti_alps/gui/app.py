@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtGui import QAction, QBrush, QColor, QPainter, QPaintEvent, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -263,7 +263,8 @@ _FITTED_SECTIONS = (
     ),
     (
         "Registration",
-        "Registration runs from the preprocessed DWI, bvecs and bvals, unless the warp is reused.",
+        "Registration runs from the preprocessed diffusion data, bvecs and bvals, unless the warp "
+        "is reused.",
         tuple(role for role in ROLES if role not in _FITTED_MAP_ROLES),
     ),
 )
@@ -355,6 +356,29 @@ _ROI_METHOD_HINTS = {
 }
 
 
+class _HintedTree(QTreeWidget):
+    """
+    A list that says what to do while it is empty.
+
+    Draws ``empty_text`` centred in the viewport, in the placeholder colour, until
+    the first row arrives -- the empty state points at the next action instead of
+    showing bare column headers (PRD 0032).
+    """
+
+    def __init__(self, empty_text: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._empty_text = empty_text
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt override
+        super().paintEvent(event)
+        if self.topLevelItemCount():
+            return
+        painter = QPainter(self.viewport())
+        painter.setPen(self.palette().color(QPalette.PlaceholderText))
+        rect = self.viewport().rect().adjusted(24, 0, -24, 0)
+        painter.drawText(rect, Qt.AlignCenter | Qt.TextWordWrap, self._empty_text)
+
+
 class _SegmentedChoice(QWidget):
     """
     A row of exclusive toggle buttons: every option visible, the chosen one held down.
@@ -399,6 +423,9 @@ class _SegmentedChoice(QWidget):
 
     def setCurrentText(self, text: str) -> None:  # noqa: N802 - mirrors QComboBox
         self._buttons[text].setChecked(True)
+
+    def setOptionToolTip(self, option: str, tip: str) -> None:  # noqa: N802 - Qt naming
+        self._buttons[option].setToolTip(tip)
 
 
 @dataclass(frozen=True)
@@ -549,6 +576,11 @@ class DTIALPSApplication(QMainWindow):
         w = getattr(self, name, None)
         return w.text() if w is not None else default
 
+    def _readout_raw(self) -> str:
+        """The readout field as the form takes it: text, locale-free, no unit."""
+        spin = getattr(self, "readout_spin", None)
+        return str(spin.value()) if spin is not None else str(config.DEFAULT_READOUT_TIME)
+
     def _checked(self, name: str, default: bool) -> bool:
         w = getattr(self, name, None)
         return w.isChecked() if w is not None else default
@@ -604,7 +636,7 @@ class DTIALPSApplication(QMainWindow):
             pe_direction=self._combo("pe_combo", config.DEFAULT_PE_DIRECTION),
             auto_pe_direction=self._checked("pe_auto_check", True),
             readout_auto=self._checked("readout_auto_check", True),
-            readout_raw=self._txt("readout_edit", str(config.DEFAULT_READOUT_TIME)),
+            readout_raw=self._readout_raw(),
             rpe_scheme=self._combo("rpe_combo", config.DEFAULT_RPE_SCHEME),
             use_synb0=self._checked("synb0_check", False),
             synb0_output_dir_raw=self._txt("synb0_output_dir_edit", ""),
@@ -735,6 +767,10 @@ class DTIALPSApplication(QMainWindow):
         self.run_btn.setEnabled(readiness.can_run and not running)
         self._update_readiness_strip(readiness, running, blockers)
         self._refresh_fitted_panel(form_state, subjects, fitted)
+        # Every change to either list ends here, so the list buttons follow it.
+        self._update_subject_list_buttons()
+        self._update_fitted_list_buttons()
+        self._update_subject_id_hint()
         # The copyable command mirrors the same paths, so it refreshes on the
         # same signal the Run button does rather than needing its own wiring.
         self._refresh_equivalent_command()
@@ -790,6 +826,9 @@ class DTIALPSApplication(QMainWindow):
             item = self.readiness_strip_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                # deleteLater waits for the event loop: hide now, or the old row
+                # is still drawn under the new ones until then.
+                widget.hide()
                 widget.deleteLater()
 
     def _strip_label(self, markup: str, color: str) -> QLabel:
@@ -897,12 +936,21 @@ class DTIALPSApplication(QMainWindow):
 
         sidebar_layout.addStretch()
 
-        # Right content area: a titled group wrapping the resident page stack.
-        self.content_group = QGroupBox("Settings")
-        content_layout = QVBoxLayout(self.content_group)
+        # Right content area: a plain page heading over the resident page stack.
+        # No box around the page -- the sidebar already says where you are, and a
+        # border here nests every page's own groups one level deeper (PRD 0032).
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        self.page_heading = QLabel()
+        heading_font = self.page_heading.font()
+        heading_font.setBold(True)
+        heading_font.setPointSizeF(heading_font.pointSizeF() + 4)
+        self.page_heading.setFont(heading_font)
+        content_layout.addWidget(self.page_heading)
         self.content_stack = QStackedWidget()
-        content_layout.addWidget(self.content_stack)
-        body.addWidget(self.content_group, stretch=1)
+        content_layout.addWidget(self.content_stack, stretch=1)
+        body.addWidget(content, stretch=1)
 
         # Build all pages (resident). Console first (drain target); the rest are
         # filled in by later regions.
@@ -950,7 +998,7 @@ class DTIALPSApplication(QMainWindow):
         """Show ``page_id``, title the content area, and mark its nav button."""
         self.current_page = page_id
         self.content_stack.setCurrentWidget(self.pages[page_id])
-        self.content_group.setTitle(self.page_titles[page_id])
+        self.page_heading.setText(self.page_titles[page_id])
         if page_id in self.advanced_page_ids:
             self.advanced_toggle.setChecked(True)
         self.nav_buttons[page_id].setChecked(True)
@@ -1006,8 +1054,10 @@ class DTIALPSApplication(QMainWindow):
 
         # --- Start point (PRD 0028) --------------------------------------- #
         start_row = QHBoxLayout()
-        start_row.addWidget(QLabel("Start from:"))
+        start_row.addWidget(QLabel("Run:"))
         self.start_from_choice = _SegmentedChoice(list(config.START_FROM_LABELS))
+        for label, start_from in config.START_FROM_LABELS.items():
+            self.start_from_choice.setOptionToolTip(label, config.START_FROM_TOOLTIPS[start_from])
         self.start_from_choice.setCurrentText(_START_FROM_DEFAULT_LABEL)
         self.start_from_choice.currentTextChanged.connect(self._on_start_from_change)
         start_row.addWidget(self.start_from_choice, stretch=1)
@@ -1020,14 +1070,10 @@ class DTIALPSApplication(QMainWindow):
         folders_group = QGroupBox("Subject Folders")
         folders_layout = QVBoxLayout(folders_group)
 
-        instructions = QLabel(
-            "Add folders containing DWI data. Each folder should have a .nii.gz "
-            "image with matching .bvec and .bval files."
+        self.subjects_tree = _HintedTree(
+            "No subjects yet. Use Add Folder to add a folder of diffusion data: each run "
+            "needs a .nii.gz image with matching .bvec and .bval files."
         )
-        instructions.setWordWrap(True)
-        folders_layout.addWidget(instructions)
-
-        self.subjects_tree = QTreeWidget()
         self.subjects_tree.setColumnCount(4)
         self.subjects_tree.setHeaderLabels(
             ["Subject ID", "Folder Path", "Files Found", "Reverse PE Image"]
@@ -1035,35 +1081,50 @@ class DTIALPSApplication(QMainWindow):
         self.subjects_tree.setRootIsDecorated(False)
         self.subjects_tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.subjects_tree.setColumnWidth(0, 150)
-        self.subjects_tree.setColumnWidth(1, 400)
-        self.subjects_tree.setColumnWidth(2, 220)
+        self.subjects_tree.setColumnWidth(1, 360)
+        self.subjects_tree.setColumnWidth(2, 280)
         folders_layout.addWidget(self.subjects_tree, stretch=1)
 
         btn_row = QHBoxLayout()
-        add_btn = QPushButton("Add Folder...")
+        add_btn = QPushButton("Add Folder")
         add_btn.clicked.connect(self._add_subject_folder)
-        remove_btn = QPushButton("Remove Selected")
-        remove_btn.clicked.connect(self._remove_selected_subjects)
-        clear_btn = QPushButton("Clear All")
-        clear_btn.clicked.connect(self._clear_all_subjects)
         btn_row.addWidget(add_btn)
-        btn_row.addWidget(remove_btn)
-        btn_row.addWidget(clear_btn)
+        self.remove_subjects_btn = QPushButton("Remove Selected")
+        self.remove_subjects_btn.clicked.connect(self._remove_selected_subjects)
+        btn_row.addWidget(self.remove_subjects_btn)
         # Discovery only guesses the reverse-PE image from file names; this is
         # the GUI twin of the CLI's --rpe, for when the guess is wrong or absent.
-        rpe_btn = QPushButton("Set Reverse PE Image...")
-        rpe_btn.setToolTip(
+        self.set_rpe_btn = QPushButton("Set Reverse PE Image")
+        self.set_rpe_btn.setToolTip(
             "Choose the reverse phase-encoding b=0 image for the selected subject(s).\n"
             "It is used when the RPE scheme is 'pair'; the Reverse PE Image column\n"
             "shows what each subject currently has."
         )
-        rpe_btn.clicked.connect(self._set_reverse_pe_for_selected)
-        btn_row.addWidget(rpe_btn)
+        self.set_rpe_btn.clicked.connect(self._set_reverse_pe_for_selected)
+        btn_row.addWidget(self.set_rpe_btn)
+        # Set apart: it empties the whole list, not the selection.
+        btn_row.addSpacing(24)
+        self.clear_subjects_btn = QPushButton("Clear All")
+        self.clear_subjects_btn.clicked.connect(self._clear_all_subjects)
+        btn_row.addWidget(self.clear_subjects_btn)
         btn_row.addStretch()
+
+        self.remove_subjects_action = QAction("Remove", self.subjects_tree)
+        self.remove_subjects_action.triggered.connect(self._remove_selected_subjects)
+        self.set_rpe_action = QAction("Set Reverse PE Image", self.subjects_tree)
+        self.set_rpe_action.triggered.connect(self._set_reverse_pe_for_selected)
+        self.subjects_tree.addActions([self.remove_subjects_action, self.set_rpe_action])
+        self.subjects_tree.setContextMenuPolicy(Qt.ActionsContextMenu)
+        self.subjects_tree.itemSelectionChanged.connect(self._update_subject_list_buttons)
 
         # The GUI twin of the CLI's --id-depth. It sits with the subject list
         # because what it changes is the Subject ID column, which is a preview
         # of the output folder names the run will produce.
+        # What the depth does, said in place: the raw twin of the fitted panel's
+        # "Subject ID: ..." line (PRD 0032).
+        self.subject_id_hint = QLabel()
+        btn_row.addWidget(self.subject_id_hint)
+        btn_row.addSpacing(12)
         btn_row.addWidget(QLabel("ID depth:"))
         self.id_depth_spin = QSpinBox()
         self.id_depth_spin.setRange(1, 8)
@@ -1090,47 +1151,49 @@ class DTIALPSApplication(QMainWindow):
         params_group = QGroupBox("Common Parameters")
         params = QGridLayout(params_group)
 
-        # PE direction
-        params.addWidget(QLabel("PE Direction:"), 0, 0, Qt.AlignLeft)
-        self.pe_auto_check = QCheckBox("Auto from JSON")
-        self.pe_auto_check.setChecked(True)
-        self.pe_auto_check.toggled.connect(self._on_pe_auto_change)
-        params.addWidget(self.pe_auto_check, 0, 1, Qt.AlignLeft)
+        # Label, value, then the option -- each value beside its own label, the
+        # option greying the value out while it is on (PRD 0032).
+        params.addWidget(QLabel("PE Direction:"), 0, 0)
         self.pe_combo = QComboBox()
         self.pe_combo.addItems(config.PE_DIRECTIONS)
         self.pe_combo.setCurrentText(config.DEFAULT_PE_DIRECTION)
         self.pe_combo.setEnabled(False)  # auto mode
-        params.addWidget(self.pe_combo, 0, 2, Qt.AlignLeft)
+        params.addWidget(self.pe_combo, 0, 1)
+        self.pe_auto_check = QCheckBox("Auto from JSON")
+        self.pe_auto_check.setChecked(True)
+        self.pe_auto_check.toggled.connect(self._on_pe_auto_change)
+        params.addWidget(self.pe_auto_check, 0, 2)
 
-        # Readout time
-        params.addWidget(QLabel("Readout Time:"), 1, 0, Qt.AlignLeft)
+        params.addWidget(QLabel("Readout Time:"), 1, 0)
+        # A spinbox rules out unparseable input; the form still receives text,
+        # so the readiness check on it stays the backstop.
+        self.readout_spin = QDoubleSpinBox()
+        self.readout_spin.setDecimals(4)
+        self.readout_spin.setRange(0.0001, 1.0)
+        self.readout_spin.setSingleStep(0.001)
+        self.readout_spin.setSuffix(" s")
+        self.readout_spin.setValue(config.DEFAULT_READOUT_TIME)
+        self.readout_spin.setEnabled(False)  # auto mode
+        self.readout_spin.valueChanged.connect(self._update_run_button_state)
+        params.addWidget(self.readout_spin, 1, 1)
         self.readout_auto_check = QCheckBox("Auto from JSON/NIfTI")
         self.readout_auto_check.setChecked(True)
         self.readout_auto_check.toggled.connect(self._on_readout_auto_change)
-        params.addWidget(self.readout_auto_check, 1, 1, Qt.AlignLeft)
-        self.readout_edit = QLineEdit(str(config.DEFAULT_READOUT_TIME))
-        self.readout_edit.setEnabled(False)  # auto mode
-        self.readout_edit.textChanged.connect(self._update_run_button_state)
-        params.addWidget(self.readout_edit, 1, 2, Qt.AlignLeft)
-        params.addWidget(QLabel("(seconds)"), 1, 3, Qt.AlignLeft)
+        params.addWidget(self.readout_auto_check, 1, 2)
 
-        # RPE scheme
-        params.addWidget(QLabel("RPE Scheme:"), 2, 0, Qt.AlignLeft)
+        params.addWidget(QLabel("RPE Scheme:"), 2, 0)
         self.rpe_combo = QComboBox()
         self.rpe_combo.addItems(list(config.RPE_SCHEMES.keys()))
         self.rpe_combo.setCurrentText(config.DEFAULT_RPE_SCHEME)
         self.rpe_combo.currentTextChanged.connect(self._on_rpe_combo_change)
-        params.addWidget(self.rpe_combo, 2, 1, Qt.AlignLeft)
+        params.addWidget(self.rpe_combo, 2, 1)
         self.rpe_desc_label = QLabel(config.RPE_SCHEMES.get(config.DEFAULT_RPE_SCHEME, ""))
-        params.addWidget(self.rpe_desc_label, 2, 2, 1, 3, Qt.AlignLeft)
+        params.addWidget(self.rpe_desc_label, 2, 2)
 
-        # synB0-DISCO
-        self.synb0_check = QCheckBox("Use synB0-DISCO")
+        self.synb0_check = QCheckBox("Use synB0-DISCO outputs instead of dwifslpreproc")
         self.synb0_check.toggled.connect(self._on_synb0_toggle)
-        params.addWidget(self.synb0_check, 3, 0, 1, 2, Qt.AlignLeft)
-        synb0_desc = QLabel("Use pre-computed synB0-DISCO outputs instead of dwifslpreproc")
-        synb0_desc.setStyleSheet("color: gray;")
-        params.addWidget(synb0_desc, 3, 2, 1, 3, Qt.AlignLeft)
+        params.addWidget(self.synb0_check, 3, 1, 1, 2)
+        params.setColumnStretch(2, 1)
 
         layout.addWidget(params_group)
         self._raw_only_widgets.append(params_group)
@@ -1143,75 +1206,49 @@ class DTIALPSApplication(QMainWindow):
         self.output_dir_edit = QLineEdit()
         self.output_dir_edit.textChanged.connect(self._update_run_button_state)
         out.addWidget(self.output_dir_edit, 0, 1)
-        out_browse = QPushButton("Browse...")
+        out_browse = QPushButton("Browse")
         out_browse.clicked.connect(self._browse_output_dir)
         out.addWidget(out_browse, 0, 2)
 
-        self.staging_enabled_check = QCheckBox("Stage files to local storage")
-        self.staging_enabled_check.toggled.connect(self._on_staging_toggle)
-        out.addWidget(self.staging_enabled_check, 1, 0, 1, 2, Qt.AlignLeft)
-        staging_desc = QLabel(
-            "Copy inputs to fast local disk before processing (recommended for WSL2/VM)"
-        )
-        staging_desc.setStyleSheet("color: gray;")
-        out.addWidget(staging_desc, 2, 0, 1, 3, Qt.AlignLeft)
-
-        staging_dir_label = QLabel("Staging Directory:")
-        out.addWidget(staging_dir_label, 3, 0, Qt.AlignLeft)
-        self.staging_dir_edit = QLineEdit()
-        self.staging_dir_edit.setEnabled(False)
-        out.addWidget(self.staging_dir_edit, 3, 1)
-        self.staging_dir_browse_btn = QPushButton("Browse...")
-        self.staging_dir_browse_btn.setEnabled(False)
-        self.staging_dir_browse_btn.clicked.connect(self._browse_staging_dir)
-        out.addWidget(self.staging_dir_browse_btn, 3, 2)
-
-        staging_note = QLabel("Leave empty to use system temp directory")
-        staging_note.setStyleSheet("color: gray;")
-        out.addWidget(staging_note, 4, 1, Qt.AlignLeft)
         out.setColumnStretch(1, 1)
-        self._raw_only_widgets += [
-            self.staging_enabled_check,
-            staging_desc,
-            staging_dir_label,
-            self.staging_dir_edit,
-            self.staging_dir_browse_btn,
-            staging_note,
-        ]
 
         layout.addWidget(out_group)
 
-        self._register_page("data", page)
+        # The whole page scrolls when the window is short: the fitted role grid
+        # keeps its full height rather than scrolling inside the page.
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setWidget(page)
+        self._register_page("data", scroll)
 
     def _build_fitted_group(self) -> QGroupBox:
         """The fitted start point's input: a folder field, then one row per role."""
         group = QGroupBox("Fitted Inputs")
         box = QVBoxLayout(group)
 
-        instructions = QLabel(
-            "Add each subject's folder of DTI-fitting output, or a folder holding several "
-            "of them. Each row below takes the file that matches its name pattern, in every "
-            "folder alike: edit a pattern when your files are named another way. With a "
-            "single subject, any file can also be picked by hand. Every file is only read; "
-            "results go to the output directory."
+        self.fitted_folders_tree = _HintedTree(
+            "No folders yet. Use Add Folder to add a subject's folder of DTI-fitting "
+            "output, or a folder holding several."
         )
-        instructions.setWordWrap(True)
-        box.addWidget(instructions)
-
-        self.fitted_folders_tree = QTreeWidget()
         self.fitted_folders_tree.setColumnCount(3)
         self.fitted_folders_tree.setHeaderLabels(["Subject ID", "Folder", "Status"])
         self.fitted_folders_tree.setRootIsDecorated(False)
         self.fitted_folders_tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.fitted_folders_tree.setColumnWidth(0, 150)
         self.fitted_folders_tree.setColumnWidth(1, 500)
-        self.fitted_folders_tree.setMinimumHeight(70)
-        self.fitted_folders_tree.setMaximumHeight(140)
+        # About five rows: enough to see a batch's shape, leaving the page to the
+        # role grid below.
+        tree = self.fitted_folders_tree
+        row_height = tree.fontMetrics().height() + 6
+        tree.setFixedHeight(
+            tree.header().sizeHint().height() + 5 * row_height + 2 * tree.frameWidth()
+        )
         self.fitted_folders_tree.currentItemChanged.connect(self._on_fitted_folder_selected)
         box.addWidget(self.fitted_folders_tree)
 
         row = QHBoxLayout()
-        add = QPushButton("Add Folder...")
+        add = QPushButton("Add Folder")
         add.setToolTip(
             "Add one subject's folder, or a folder holding several: when the FA name "
             "pattern matches nothing in the folder picked, every folder directly inside "
@@ -1219,9 +1256,14 @@ class DTIALPSApplication(QMainWindow):
         )
         add.clicked.connect(self._add_fitted_folder)
         row.addWidget(add)
-        remove = QPushButton("Remove Selected")
-        remove.clicked.connect(self._remove_selected_fitted_folders)
-        row.addWidget(remove)
+        self.remove_fitted_btn = QPushButton("Remove Selected")
+        self.remove_fitted_btn.clicked.connect(self._remove_selected_fitted_folders)
+        row.addWidget(self.remove_fitted_btn)
+        self.remove_fitted_action = QAction("Remove", self.fitted_folders_tree)
+        self.remove_fitted_action.triggered.connect(self._remove_selected_fitted_folders)
+        self.fitted_folders_tree.addAction(self.remove_fitted_action)
+        self.fitted_folders_tree.setContextMenuPolicy(Qt.ActionsContextMenu)
+        self.fitted_folders_tree.itemSelectionChanged.connect(self._update_fitted_list_buttons)
         recheck = QPushButton("Re-check")
         recheck.setToolTip("Look at every folder and the chosen files again.")
         recheck.clicked.connect(lambda: self._recheck_fitted_folders())
@@ -1252,7 +1294,7 @@ class DTIALPSApplication(QMainWindow):
         self.reuse_warp_check.setToolTip(
             "On: the warp (and the brain mask, when there is one) is read from the fitted "
             "inputs and registration is skipped.\n"
-            "Off: registration runs from the preprocessed DWI, bvecs and bvals."
+            "Off: registration runs from the preprocessed diffusion data, bvecs and bvals."
         )
         # Which roles the run reads changes, so every folder is checked again.
         self.reuse_warp_check.toggled.connect(lambda: self._recheck_fitted_folders(roles=()))
@@ -1278,11 +1320,17 @@ class DTIALPSApplication(QMainWindow):
         self.tensor_order_choice.setCurrentText(_TENSOR_ORDER_DEFAULT_LABEL)
 
         box.addWidget(_hline())
+        box.addWidget(
+            QLabel(
+                "Each file is matched by its name pattern; edit a pattern when your files "
+                "are named differently."
+            )
+        )
 
         # One grid for every row, so the columns line up. Every role's row is
         # built once and keeps its place; ``_refresh_fitted_panel`` hides only
         # the maps the ALPS method does not read, and greys out the rest of
-        # what the run does not read. The grid scrolls when the window is short.
+        # what the run does not read. The page scrolls when the window is short.
         rows = QWidget()
         grid = QGridLayout(rows)
         grid.setContentsMargins(0, 0, 6, 0)
@@ -1299,7 +1347,9 @@ class DTIALPSApplication(QMainWindow):
         reset.linkActivated.connect(lambda _: self._set_fitted_patterns(dict(DEFAULT_PATTERNS)))
         heading.addWidget(reset)
         grid.addLayout(heading, 0, _FITTED_COL_PATTERN)
-        grid.addWidget(_column_heading("File the run reads"), 0, _FITTED_COL_FILE)
+        file_heading = _column_heading("File the run reads")
+        file_heading.setToolTip("With a single subject, any file can also be picked by hand.")
+        grid.addWidget(file_heading, 0, _FITTED_COL_FILE)
         grid.addWidget(_column_heading("Status"), 0, _FITTED_COL_STATUS)
         grid.setRowMinimumHeight(0, 22)
 
@@ -1330,15 +1380,9 @@ class DTIALPSApplication(QMainWindow):
         rule.setFrameShadow(QFrame.Sunken)
         grid.addWidget(rule, 0, _FITTED_COL_RULE, grid_row, 1, Qt.AlignHCenter)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.NoFrame)
-        # The group's own background shows through: the table is part of the
-        # group, not a panel inside it.
-        scroll.setWidget(rows)
-        scroll.viewport().setAutoFillBackground(False)
-        rows.setAutoFillBackground(False)
-        box.addWidget(scroll, stretch=1)
+        # Full height, no scroll area of its own: the page scrolls instead, so the
+        # grid is never squeezed to a few rows (PRD 0032).
+        box.addWidget(rows, stretch=1)
         return group
 
     def _build_fitted_row(self, grid: QGridLayout, grid_row: int, role: str) -> None:
@@ -1371,7 +1415,7 @@ class DTIALPSApplication(QMainWindow):
         edit = QLineEdit()
         edit.editingFinished.connect(lambda r=role: self._on_fitted_path_edited(r))
         grid.addWidget(edit, grid_row, _FITTED_COL_FILE)
-        browse = QPushButton("Browse...")
+        browse = QPushButton("Browse")
         browse.setToolTip(
             "Pick this one file by hand. It is kept when the folder or the name pattern changes."
         )
@@ -1434,6 +1478,12 @@ class DTIALPSApplication(QMainWindow):
         )
         self._log(f"Added {len(add.paths)} fitted-maps folder(s) from {path}")
         self._update_run_button_state()
+
+    def _update_fitted_list_buttons(self) -> None:
+        """Enable Remove only while a folder is selected."""
+        selected = bool(self.fitted_folders_tree.selectedItems())
+        self.remove_fitted_btn.setEnabled(selected)
+        self.remove_fitted_action.setEnabled(selected)
 
     def _remove_selected_fitted_folders(self) -> None:
         """Take the selected folders off the list."""
@@ -1622,7 +1672,7 @@ class DTIALPSApplication(QMainWindow):
 
     def _on_readout_auto_change(self):
         """Enable the readout entry only in manual mode."""
-        self.readout_edit.setEnabled(not self.readout_auto_check.isChecked())
+        self.readout_spin.setEnabled(not self.readout_auto_check.isChecked())
         self._update_run_button_state()
 
     def _on_rpe_combo_change(self):
@@ -1660,7 +1710,9 @@ class DTIALPSApplication(QMainWindow):
         """Add a folder and discover all DWI runs within it."""
         user_config = get_user_config()
         initial_dir = user_config.get_initial_dir(UserConfig.KEY_SUBJECT_FOLDER)
-        folder = QFileDialog.getExistingDirectory(self, "Select Folder with DWI Data", initial_dir)
+        folder = QFileDialog.getExistingDirectory(
+            self, "Select Folder with Diffusion Data", initial_dir
+        )
         if folder:
             user_config.set_from_path(UserConfig.KEY_SUBJECT_FOLDER, folder)
             self._discover_and_add_folder(folder)
@@ -1681,7 +1733,7 @@ class DTIALPSApplication(QMainWindow):
                 QMessageBox.information(
                     self,
                     "No Data Found",
-                    f"No DWI files with matching bvec/bval files found in:\n{folder_path}\n\n"
+                    f"No diffusion data with matching bvec/bval files found in:\n{folder_path}\n\n"
                     "Also checked immediate subdirectories.",
                 )
                 return 0
@@ -1700,7 +1752,7 @@ class DTIALPSApplication(QMainWindow):
             added = len(new_runs)
             if added > 0:
                 now_multiple = len(self.subject_files_list) > 1
-                self._log(f"Added {added} DWI run(s) from {folder_path}")
+                self._log(f"Added {added} diffusion run(s) from {folder_path}")
                 self._reassign_subject_ids()
                 self._update_run_button_state()
 
@@ -1733,6 +1785,28 @@ class DTIALPSApplication(QMainWindow):
         item.setText(2, subject.get_files_summary())
         item.setText(3, os.path.basename(reverse_pe))
         item.setToolTip(3, reverse_pe)
+
+    def _update_subject_list_buttons(self) -> None:
+        """Enable each list action only when it has something to act on."""
+        tree = self.subjects_tree
+        rows = tree.topLevelItemCount()
+        selected = bool(tree.selectedItems())
+        self.remove_subjects_btn.setEnabled(selected)
+        self.remove_subjects_action.setEnabled(selected)
+        # A lone subject needs no selection: it is the one the image is for.
+        rpe = selected or rows == 1
+        self.set_rpe_btn.setEnabled(rpe)
+        self.set_rpe_action.setEnabled(rpe)
+        self.clear_subjects_btn.setEnabled(rows > 0)
+
+    def _update_subject_id_hint(self) -> None:
+        """Say what the ID depth names, with the first listed subject as example."""
+        self.subject_id_hint.setText(
+            _subject_id_hint(
+                self.id_depth_spin.value(),
+                self.subject_files_list[0].subject_id if self.subject_files_list else None,
+            )
+        )
 
     def _set_reverse_pe_for_selected(self):
         """Let the user choose the reverse-PE image of the selected subject(s)."""
@@ -1893,7 +1967,7 @@ class DTIALPSApplication(QMainWindow):
             value_widget = QLineEdit()
             value_widget.setEnabled(False)
             grid.addWidget(value_widget, row, 2)
-            browse_btn = QPushButton("Browse...")
+            browse_btn = QPushButton("Browse")
             browse_btn.setEnabled(False)
             if opt_type in ("file", "prefix"):
                 browse_btn.clicked.connect(
@@ -2111,7 +2185,7 @@ class DTIALPSApplication(QMainWindow):
         layout.addWidget(
             QLabel(
                 "Configure optional CLI arguments for dwi2tensor (DTI fitting).\n"
-                "The diffusion tensor will be computed from the preprocessed DWI data."
+                "The diffusion tensor will be computed from the preprocessed diffusion data."
             )
         )
 
@@ -2173,19 +2247,24 @@ class DTIALPSApplication(QMainWindow):
         dwi2mask_layout = QVBoxLayout(dwi2mask_group)
         dwi2mask_info = QLabel(
             "Brain extraction is performed automatically using MRtrix3's dwi2mask.\n"
-            "This method extracts a brain mask directly from the preprocessed DWI data,\n"
+            "This method extracts a brain mask directly from the preprocessed diffusion data,\n"
             "which is more reliable for diffusion images than traditional T1-based methods.\n\n"
             "The brain mask is then applied to the FA map before registration."
         )
         dwi2mask_layout.addWidget(dwi2mask_info)
         details = QGridLayout()
         details.addWidget(_bold(QLabel("Input:")), 0, 0, Qt.AlignLeft)
-        details.addWidget(QLabel("Preprocessed DWI with bvecs/bvals"), 0, 1, Qt.AlignLeft)
+        details.addWidget(
+            QLabel("Preprocessed diffusion data with bvecs/bvals"), 0, 1, Qt.AlignLeft
+        )
         details.addWidget(_bold(QLabel("Output:")), 1, 0, Qt.AlignLeft)
         details.addWidget(QLabel("Binary brain mask applied to FA"), 1, 1, Qt.AlignLeft)
         details.addWidget(_bold(QLabel("Validation:")), 2, 0, Qt.AlignLeft)
         details.addWidget(
-            QLabel("Pipeline fails if no b0 volumes found in DWI data"), 2, 1, Qt.AlignLeft
+            QLabel("Pipeline fails if no b0 volumes found in the diffusion data"),
+            2,
+            1,
+            Qt.AlignLeft,
         )
         details.setColumnStretch(1, 1)
         dwi2mask_layout.addLayout(details)
@@ -2245,7 +2324,7 @@ class DTIALPSApplication(QMainWindow):
         self.synb0_output_dir_edit = QLineEdit()
         self.synb0_output_dir_edit.textChanged.connect(self._update_run_button_state)
         out.addWidget(self.synb0_output_dir_edit, 0, 1)
-        synb0_browse = QPushButton("Browse...")
+        synb0_browse = QPushButton("Browse")
         synb0_browse.clicked.connect(self._browse_synb0_output_dir)
         out.addWidget(synb0_browse, 0, 2)
         out.setColumnStretch(1, 1)
@@ -2550,12 +2629,51 @@ class DTIALPSApplication(QMainWindow):
         self.roi_kind_combo.setCurrentIndex(self.roi_kind_combo.findData(shape.kind))
         self.roi_size_spin.setValue(shape.size_mm)
 
+    def _build_staging_group(self) -> QGroupBox:
+        """
+        Local staging: copy inputs to fast local disk before processing.
+
+        A rarely touched run-placement setting (WSL2/VM), so it lives on Output
+        Setup rather than crowding Data Input; the output directory, which
+        readiness asks for, stays there (PRD 0032). Raw start point only.
+        """
+        group = QGroupBox("Local staging")
+        out = QGridLayout(group)
+
+        self.staging_enabled_check = QCheckBox("Stage files to local storage")
+        self.staging_enabled_check.toggled.connect(self._on_staging_toggle)
+        out.addWidget(self.staging_enabled_check, 0, 0, 1, 2, Qt.AlignLeft)
+        staging_desc = QLabel(
+            "Copy inputs to fast local disk before processing (recommended for WSL2/VM)"
+        )
+        staging_desc.setStyleSheet("color: gray;")
+        out.addWidget(staging_desc, 1, 0, 1, 3, Qt.AlignLeft)
+
+        out.addWidget(QLabel("Staging Directory:"), 2, 0, Qt.AlignLeft)
+        self.staging_dir_edit = QLineEdit()
+        self.staging_dir_edit.setEnabled(False)
+        out.addWidget(self.staging_dir_edit, 2, 1)
+        self.staging_dir_browse_btn = QPushButton("Browse")
+        self.staging_dir_browse_btn.setEnabled(False)
+        self.staging_dir_browse_btn.clicked.connect(self._browse_staging_dir)
+        out.addWidget(self.staging_dir_browse_btn, 2, 2)
+
+        staging_note = QLabel("Leave empty to use system temp directory")
+        staging_note.setStyleSheet("color: gray;")
+        out.addWidget(staging_note, 3, 1, Qt.AlignLeft)
+        out.setColumnStretch(1, 1)
+
+        self._raw_only_widgets.append(group)
+        return group
+
     def _create_output_setup_page(self):
         page, content = self._scroll_page(
-            "Configure which output files to keep after processing.\n"
+            "Choose whether to stage inputs on local disk (full pipeline only) and which "
+            "output files to keep.\n"
             "By default, all intermediate and final outputs are saved.\n"
             "Uncheck files you don't need to save disk space."
         )
+        content.addWidget(self._build_staging_group())
 
         sections = [
             (
@@ -2563,14 +2681,18 @@ class DTIALPSApplication(QMainWindow):
                 [
                     (
                         "denoised_dwi",
-                        "Denoised DWI",
-                        "DWI after thermal noise removal (dwidenoise)",
+                        "Denoised diffusion data",
+                        "Diffusion data after thermal noise removal (dwidenoise)",
                     ),
-                    ("degibbs_dwi", "Degibbs DWI", "DWI after Gibbs ringing removal (mrdegibbs)"),
+                    (
+                        "degibbs_dwi",
+                        "Degibbs diffusion data",
+                        "Diffusion data after Gibbs ringing removal (mrdegibbs)",
+                    ),
                     (
                         "preprocessed_dwi",
-                        "Preprocessed DWI",
-                        "Final preprocessed DWI (dwifslpreproc)",
+                        "Preprocessed diffusion data",
+                        "Final preprocessed diffusion data (dwifslpreproc)",
                     ),
                     (
                         "preprocessed_bvecs",
@@ -2594,7 +2716,11 @@ class DTIALPSApplication(QMainWindow):
             (
                 "Registration Outputs",
                 [
-                    ("b0_image", "Averaged B0 Image", "Mean b0 image extracted from DWI"),
+                    (
+                        "b0_image",
+                        "Averaged B0 Image",
+                        "Mean b0 image extracted from the diffusion data",
+                    ),
                     ("brain_mask", "Brain Mask", "Brain mask from dwi2mask"),
                     ("fa_brain", "Skull-stripped FA", "FA image after brain mask application"),
                     ("affine_matrix", "Affine Matrix", "FLIRT linear transformation matrix"),
@@ -2670,7 +2796,7 @@ class DTIALPSApplication(QMainWindow):
         layout.addWidget(blurb)
 
         row = QHBoxLayout()
-        export_btn = QPushButton("Export Protocol…")
+        export_btn = QPushButton("Export Protocol")
         export_btn.clicked.connect(self._export_protocol)
         row.addWidget(export_btn)
         row.addStretch()
@@ -2816,7 +2942,7 @@ class DTIALPSApplication(QMainWindow):
 
         # --- Load folder row ---------------------------------------------- #
         load_row = QHBoxLayout()
-        load_btn = QPushButton("Load Folder...")
+        load_btn = QPushButton("Load Folder")
         load_btn.clicked.connect(self._qr_load_folder)
         load_row.addWidget(load_btn)
         self.qr_folder_label = QLabel("No folder loaded.")
@@ -2867,7 +2993,7 @@ class DTIALPSApplication(QMainWindow):
         self.qr_cancel_btn.clicked.connect(self._qr_cancel)
         self.qr_cancel_btn.setEnabled(False)
         action_row.addWidget(self.qr_cancel_btn)
-        self.qr_save_btn = QPushButton("Save report as CSV…")
+        self.qr_save_btn = QPushButton("Save report as CSV")
         self.qr_save_btn.clicked.connect(self._qr_save_csv)
         self.qr_save_btn.setEnabled(False)
         action_row.addWidget(self.qr_save_btn)
@@ -3443,6 +3569,14 @@ class DTIALPSApplication(QMainWindow):
 
         self.log_text.appendPlainText(format_log_line(message, datetime.now()))
         self.log_text.ensureCursorVisible()
+
+
+def _subject_id_hint(depth: int, example: str | None) -> str:
+    """The line beside the ID-depth spinner: what ``depth`` names, with an example."""
+    names = "folder name" if depth == 1 else "folder names"
+    if example is None:
+        return f"Subject ID: the last {depth} {names} of each run's path"
+    return f"Subject ID: last {depth} {names}, e.g. {example}"
 
 
 def _bold(label: QLabel) -> QLabel:

@@ -1838,7 +1838,9 @@ class TestFittedRowViews:
             FittedRowView("V1", "V1 map", "", "missing", "no file chosen"),
             FittedRowView("warp", "Registration warp", "", "not_read", "warp reuse is off"),
             FittedRowView("brain_mask", "Brain mask", "", "not_read", "warp reuse is off"),
-            FittedRowView("dwi_preproc", "Preprocessed DWI", "", "missing", "no file chosen"),
+            FittedRowView(
+                "dwi_preproc", "Preprocessed diffusion data", "", "missing", "no file chosen"
+            ),
             FittedRowView("bvecs_preproc", "Preprocessed bvecs", "", "missing", "no file chosen"),
             FittedRowView("bvals_preproc", "Preprocessed bvals", "", "missing", "no file chosen"),
         ]
@@ -1893,7 +1895,7 @@ class TestFittedRowViews:
             *(
                 FittedRowView(role, label, "", "not_read", "not needed with warp reuse")
                 for role, label in (
-                    ("dwi_preproc", "Preprocessed DWI"),
+                    ("dwi_preproc", "Preprocessed diffusion data"),
                     ("bvecs_preproc", "Preprocessed bvecs"),
                     ("bvals_preproc", "Preprocessed bvals"),
                 )
