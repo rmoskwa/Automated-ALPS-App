@@ -601,12 +601,26 @@ class TestLoadSessionErrors:
         assert result.payload == empty
 
     def test_csv_missing(self, tmp_path):
-        # A discoverable rois/ directory but no alps_results.csv.
-        _make_subject(tmp_path, "sub-01", ["rois"])
+        # Discoverable ROI directories, but not one of them has its CSV.
+        _make_subject(tmp_path, "sub-01", ["rois", "square6"])
         result = ViewerModel().load_session(tmp_path)
         assert isinstance(result, LoadError)
         assert result.kind == "csv_missing"
-        assert result.payload == tmp_path / "alps_results.csv"
+        assert result.payload == tmp_path
+
+    def test_roi_type_without_csv_is_skipped(self, tmp_path):
+        # sphere2 sorts first but has no CSV; the folder still loads, offering
+        # only the ROI types whose CSV is present.
+        _make_subject(tmp_path, "sub-01", ["sphere2", "square6"])
+        _write_csv(
+            tmp_path / "alps_results_square6.csv",
+            _LAB_HEADER,
+            [["sub-01", "2", "2", "2", "completed", ""]],
+        )
+        result = ViewerModel().load_session(tmp_path)
+        assert isinstance(result, SessionView)
+        assert result.roi_options == [("square6", "Square 6.0mm")]
+        assert result.subjects[0].status == "completed"
 
     def test_empty_subjects_is_a_session(self, tmp_path):
         # rois/ dir makes the folder discoverable; the CSV exists; but no subject

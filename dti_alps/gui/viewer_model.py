@@ -278,7 +278,8 @@ class LoadError:
     """A load failure as data; the adapter maps ``kind`` to a messagebox.
 
     ``kind`` is one of ``folder_missing`` / ``no_results`` / ``csv_missing``;
-    ``payload`` is the offending path (the folder, or the missing CSV).
+    ``payload`` is the offending folder. ``csv_missing`` means ROI directories
+    were found but none has its matching ``alps_results_{token}.csv``.
     """
 
     kind: str
@@ -350,12 +351,14 @@ class ViewerModel:
                 return LoadError("no_results", folder)
             tokens = [results_layout.DEFAULT_ROI_TOKEN]
 
-        current = tokens[0]
-        csv_path = folder / results_layout.alps_csv_name(current)
-        if not csv_path.exists():
-            return LoadError("csv_missing", csv_path)
+        # Offer only the ROI types whose results CSV is present; one stray ROI
+        # directory without its CSV must not make the whole folder unreadable.
+        tokens = [t for t in tokens if (folder / results_layout.alps_csv_name(t)).exists()]
+        if not tokens:
+            return LoadError("csv_missing", folder)
 
-        table = read_alps_csv(csv_path)
+        current = tokens[0]
+        table = read_alps_csv(folder / results_layout.alps_csv_name(current))
 
         records: list[SubjectRecord] = []
         by_id: dict[str, SubjectRecord] = {}

@@ -534,7 +534,9 @@ class ResultsViewerPanel(QWidget):
             QMessageBox.critical(
                 self,
                 "Error",
-                f"No results CSV found at:\n{error.payload}\n\nIs this a valid output folder?",
+                f"No results CSV matches any ROI folder in:\n{error.payload}\n\n"
+                "Each subject's rois_<name>/ folder needs a matching "
+                "alps_results_<name>.csv in the output folder.",
             )
 
     def _on_subject_select(self):
