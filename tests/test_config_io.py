@@ -56,6 +56,7 @@ def _all_non_default_config() -> BatchConfig:
         ),
         output_config=OutputConfig(denoised_dwi=False, tensor=False, log_file=False),
         start_from="fitted",
+        tensor_order="fsl",
         # Run placement -- must NOT survive a round trip through the file.
         output_dir="/home/someone/scratch/out",
         staging_enabled=True,
@@ -78,6 +79,13 @@ class TestExhaustiveness:
 
     def test_partition_is_disjoint(self):
         assert not (PROTOCOL_FIELDS & RUN_FIELDS)
+
+    def test_the_fixture_moves_every_protocol_field_off_its_default(self):
+        """Otherwise the round trip below cannot tell a dropped field from a default."""
+        default, fixture = BatchConfig(), _all_non_default_config()
+
+        for name in sorted(PROTOCOL_FIELDS):
+            assert getattr(fixture, name) != getattr(default, name), name
 
 
 class TestRoundTrip:
@@ -290,12 +298,6 @@ class TestRoiShapesAreValidated:
 
         with pytest.raises(ProtocolError, match="tensor_order"):
             read_protocol(path)
-
-    def test_tensor_order_round_trips(self, tmp_path):
-        path = tmp_path / "protocol.json"
-        write_protocol(path, BatchConfig(start_from="fitted", tensor_order="fsl"))
-
-        assert read_protocol(path).tensor_order == "fsl"
 
     def test_roi_shapes_must_be_a_list(self, tmp_path):
         with pytest.raises(ProtocolError, match="roi_shapes"):
