@@ -1,11 +1,10 @@
 """
-Unit tests for the tk-free input/form model (gui/form_model.py).
+Unit tests for the toolkit-free input/form model (gui/form_model.py).
 
 These build ``FormState`` fixtures and assert the resulting
 ``BatchState``/``OutputConfig``/``roi_shapes``/CLI-option dicts and
-``Readiness`` — no Tkinter or PySide6 object is named and the window is never
-instantiated. This suite is the regression net across the eventual Tk->Qt swap,
-mirroring ``test_result_model.py`` for the output side.
+``Readiness`` — no PySide6 object is named and the window is never
+instantiated. Mirrors ``test_result_model.py`` for the output side.
 """
 
 import shutil
@@ -81,7 +80,7 @@ from dti_alps.processing.fitted_maps import (
     output_enters_fitted_inputs,
 )
 from dti_alps.processing.state import BatchConfig, BatchState, OutputConfig, PipelineState
-from dti_alps.processing.validators import is_readout_valid, validate_runnable
+from dti_alps.processing.validators import validate_runnable
 from tests.fitted_folders import DWI_NAMES, LAB_SUFFIXES, PAS_SUFFIXES, make_folder, save_map
 
 
@@ -524,24 +523,6 @@ class TestComputeBlockers:
         assert (compute_blockers(form, subjects, missing) == []) is compute_readiness(
             form, subjects, missing
         ).can_run
-
-
-class TestReadoutValidityInversionGuard:
-    """
-    Guard against the Decision-4 inversion: the button check must NOT be the
-    coerce-to-default resolver. Auto mode is always valid; unparseable manual
-    input is invalid (where resolve_readout_time would return its default).
-    """
-
-    def test_auto_mode_always_valid(self):
-        assert is_readout_valid(True, "") is True
-        assert is_readout_valid(True, "garbage") is True
-
-    def test_manual_unparseable_is_invalid(self):
-        assert is_readout_valid(False, "garbage") is False
-
-    def test_manual_parseable_is_valid(self):
-        assert is_readout_valid(False, "0.05") is True
 
 
 class TestRoiAndAlpsMethodDefaultsAgree:

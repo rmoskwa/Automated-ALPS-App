@@ -1,7 +1,7 @@
 """
 Tests for the result-dispatch model and the batch-results presenter.
 
-Two layers, both value-in/value-out — no Tkinter object is named and the window
+Two layers, both value-in/value-out — no Qt object is named and the window
 is never instantiated:
 
 - ``build_batch_results_table`` — a pure suite over the three ALPS methods,

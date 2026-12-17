@@ -1,5 +1,5 @@
 """
-Unit tests for the tk-free Results Viewer model (``gui/viewer_model``).
+Unit tests for the toolkit-free Results Viewer model (``gui/viewer_model``).
 
 Two seams, both value-in/value-out, no display instantiated:
 
