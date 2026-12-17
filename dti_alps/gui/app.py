@@ -790,6 +790,9 @@ class DTIALPSApplication(QMainWindow):
             item = self.readiness_strip_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                # deleteLater waits for the event loop: hide now, or the old row
+                # is still drawn under the new ones until then.
+                widget.hide()
                 widget.deleteLater()
 
     def _strip_label(self, markup: str, color: str) -> QLabel:
