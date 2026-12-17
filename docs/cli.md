@@ -5,7 +5,8 @@
 Automatic DTI-ALPS ROI detection and analysis. Run with no arguments to launch the GUI.
 
 Every flag of every verb is listed here, generated from the same definitions
-that produce `dti-alps VERB --help`. For installation, worked examples, and the
+that produce `dti-alps VERB --help`; `dti-alps --help-all` prints this page from
+an installed copy. For installation, worked examples, and the
 output layout, see the [README](../README.md).
 
 ## Verbs

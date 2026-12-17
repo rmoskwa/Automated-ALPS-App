@@ -41,7 +41,8 @@ HEADER = """\
 {description}
 
 Every flag of every verb is listed here, generated from the same definitions
-that produce `{prog} VERB --help`. For installation, worked examples, and the
+that produce `{prog} VERB --help`; `{prog} --help-all` prints this page from
+an installed copy. For installation, worked examples, and the
 output layout, see the [README](../README.md).
 """
 
