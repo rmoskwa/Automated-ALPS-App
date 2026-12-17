@@ -190,7 +190,7 @@ class ResultsViewerPanel(QWidget):
     :class:`ViewerModel` and is shared by both hosts: the standalone
     :class:`ResultsViewer` window and the main app's docked "Results Viewing"
     page. Loading is on demand via :meth:`load_folder` (or the panel's own "Load
-    Folder..." button).
+    Folder" button).
     """
 
     def __init__(self, parent=None):
@@ -269,7 +269,7 @@ class ResultsViewerPanel(QWidget):
         header = QHBoxLayout()
         header.addWidget(_bold(QLabel("Subjects")))
         header.addStretch(1)
-        load_button = QPushButton("Load Folder...")
+        load_button = QPushButton("Load Folder")
         load_button.clicked.connect(self._browse_folder)
         header.addWidget(load_button)
         layout.addLayout(header)

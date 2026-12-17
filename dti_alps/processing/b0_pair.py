@@ -68,7 +68,7 @@ def build_b0_pair(dwi_path: str, bvals_path: str, reverse_pe_path: str, output_p
 
     if forward.shape != reverse.shape:
         raise ValueError(
-            "The reverse phase-encoding image is not on the DWI's voxel grid: "
+            "The reverse phase-encoding image is not on the diffusion data's voxel grid: "
             f"{reverse_pe_path} is {reverse.shape}, {dwi_path} is {forward.shape}"
         )
 

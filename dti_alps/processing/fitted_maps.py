@@ -423,7 +423,7 @@ def _discovery_problems(discovery: FittedDiscovery) -> list[str]:
     if any(f.status != FOUND for f in discovery.registration_inputs):
         lines.append(
             f"  (the folder has no {discovery.warp.pattern} to reuse, so the run must "
-            "register, which reads the preprocessed DWI and its gradients)"
+            "register, which reads the preprocessed diffusion data and its gradients)"
         )
     return lines
 
@@ -434,7 +434,7 @@ def _missing_problems(inspection: FittedInputsInspection) -> list[str]:
     if any(role in inspection.missing for role in _REGISTRATION_INPUTS):
         lines.append(
             "  (there is no warp to reuse, so the run must register, which reads the "
-            "preprocessed DWI and its gradients)"
+            "preprocessed diffusion data and its gradients)"
         )
     return lines
 
