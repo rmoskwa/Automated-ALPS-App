@@ -1203,37 +1203,7 @@ class DTIALPSApplication(QMainWindow):
         out_browse.clicked.connect(self._browse_output_dir)
         out.addWidget(out_browse, 0, 2)
 
-        self.staging_enabled_check = QCheckBox("Stage files to local storage")
-        self.staging_enabled_check.toggled.connect(self._on_staging_toggle)
-        out.addWidget(self.staging_enabled_check, 1, 0, 1, 2, Qt.AlignLeft)
-        staging_desc = QLabel(
-            "Copy inputs to fast local disk before processing (recommended for WSL2/VM)"
-        )
-        staging_desc.setStyleSheet("color: gray;")
-        out.addWidget(staging_desc, 2, 0, 1, 3, Qt.AlignLeft)
-
-        staging_dir_label = QLabel("Staging Directory:")
-        out.addWidget(staging_dir_label, 3, 0, Qt.AlignLeft)
-        self.staging_dir_edit = QLineEdit()
-        self.staging_dir_edit.setEnabled(False)
-        out.addWidget(self.staging_dir_edit, 3, 1)
-        self.staging_dir_browse_btn = QPushButton("Browse...")
-        self.staging_dir_browse_btn.setEnabled(False)
-        self.staging_dir_browse_btn.clicked.connect(self._browse_staging_dir)
-        out.addWidget(self.staging_dir_browse_btn, 3, 2)
-
-        staging_note = QLabel("Leave empty to use system temp directory")
-        staging_note.setStyleSheet("color: gray;")
-        out.addWidget(staging_note, 4, 1, Qt.AlignLeft)
         out.setColumnStretch(1, 1)
-        self._raw_only_widgets += [
-            self.staging_enabled_check,
-            staging_desc,
-            staging_dir_label,
-            self.staging_dir_edit,
-            self.staging_dir_browse_btn,
-            staging_note,
-        ]
 
         layout.addWidget(out_group)
 
@@ -2642,12 +2612,50 @@ class DTIALPSApplication(QMainWindow):
         self.roi_kind_combo.setCurrentIndex(self.roi_kind_combo.findData(shape.kind))
         self.roi_size_spin.setValue(shape.size_mm)
 
+    def _build_staging_group(self) -> QGroupBox:
+        """
+        Local staging: copy inputs to fast local disk before processing.
+
+        A rarely touched run-placement setting (WSL2/VM), so it lives on Output
+        Setup rather than crowding Data Input; the output directory, which
+        readiness asks for, stays there (PRD 0032). Raw start point only.
+        """
+        group = QGroupBox("Local staging")
+        out = QGridLayout(group)
+
+        self.staging_enabled_check = QCheckBox("Stage files to local storage")
+        self.staging_enabled_check.toggled.connect(self._on_staging_toggle)
+        out.addWidget(self.staging_enabled_check, 0, 0, 1, 2, Qt.AlignLeft)
+        staging_desc = QLabel(
+            "Copy inputs to fast local disk before processing (recommended for WSL2/VM)"
+        )
+        staging_desc.setStyleSheet("color: gray;")
+        out.addWidget(staging_desc, 1, 0, 1, 3, Qt.AlignLeft)
+
+        out.addWidget(QLabel("Staging Directory:"), 2, 0, Qt.AlignLeft)
+        self.staging_dir_edit = QLineEdit()
+        self.staging_dir_edit.setEnabled(False)
+        out.addWidget(self.staging_dir_edit, 2, 1)
+        self.staging_dir_browse_btn = QPushButton("Browse...")
+        self.staging_dir_browse_btn.setEnabled(False)
+        self.staging_dir_browse_btn.clicked.connect(self._browse_staging_dir)
+        out.addWidget(self.staging_dir_browse_btn, 2, 2)
+
+        staging_note = QLabel("Leave empty to use system temp directory")
+        staging_note.setStyleSheet("color: gray;")
+        out.addWidget(staging_note, 3, 1, Qt.AlignLeft)
+        out.setColumnStretch(1, 1)
+
+        self._raw_only_widgets.append(group)
+        return group
+
     def _create_output_setup_page(self):
         page, content = self._scroll_page(
             "Configure which output files to keep after processing.\n"
             "By default, all intermediate and final outputs are saved.\n"
             "Uncheck files you don't need to save disk space."
         )
+        content.addWidget(self._build_staging_group())
 
         sections = [
             (
