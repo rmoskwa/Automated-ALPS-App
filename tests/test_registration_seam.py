@@ -25,14 +25,6 @@ from tests.fakes import FakeToolRunner
 # --- Runner threading -------------------------------------------------------
 
 
-def test_fsl_backend_threads_runner():
-    # The exact call the pipeline makes -- FSLRegistration(runner=...) -- hands
-    # the backend the injected runner, so its FSL commands cross the same seam.
-    fake = FakeToolRunner()
-    backend = FSLRegistration(runner=fake)
-    assert backend.runner is fake
-
-
 def test_fsl_backend_without_runner_defaults_to_real():
     # Production construction (no runner) keeps a real subprocess-backed runner,
     # so the live pipeline path is unchanged.

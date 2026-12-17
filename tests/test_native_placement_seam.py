@@ -201,26 +201,6 @@ def test_search_defaults_to_historical_envelope_when_omitted(tmp_path, monkeypat
 # --- Seam path: applywarp argv + failure mapping ----------------------------
 
 
-def test_place_rois_issues_applywarp_argv_when_not_cached(tmp_path):
-    kwargs = _seed_common(tmp_path)  # no pre-seed -> applywarp runs
-    fake = FakeToolRunner()  # returncode 0, but writes no file
-
-    # Default fake writes nothing, so the run raises "transformed ROI not
-    # created" right after -- the seam is asserted from fake.calls before that.
-    with pytest.raises(ROIPlacementError):
-        place_rois_in_native(runner=fake, applywarp_cmd=APPLYWARP, adaptive=False, **kwargs)
-
-    applywarp_calls = [c for c in fake.calls if c and c[0] == APPLYWARP]
-    assert applywarp_calls, "expected applywarp to cross the seam"
-    cmd = applywarp_calls[0]
-    assert cmd[0] == APPLYWARP  # the injected command, not a bare PATH lookup
-    assert any(a.startswith("--ref=") for a in cmd)
-    assert any(a.startswith("--in=") for a in cmd)
-    assert any(a.startswith("--warp=") for a in cmd)
-    assert any(a.startswith("--out=") for a in cmd)
-    assert "--interp=nn" in cmd
-
-
 def test_place_rois_nonzero_applywarp_raises(tmp_path):
     kwargs = _seed_common(tmp_path)  # no pre-seed -> applywarp runs
     fake = FakeToolRunner().on(

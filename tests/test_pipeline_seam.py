@@ -6,16 +6,11 @@ how a stage reacts to an exit code / missing binary / user cancel -- with no
 toolchain installed and nothing written to disk. They never patch ``subprocess``
 and never touch the filesystem.
 
-Scope: the pipeline module issues many commands directly via ``_run_command``
-(denoise, degibbs, preproc, DTI fitting, eddy/synB0). Since the fsl conversion
-landed, the pipeline also forwards its runner into the registration backend, so
-the backend's FSL commands cross the same seam -- asserted here by
-``test_run_registration_forwards_runner_to_backend`` and exercised end-to-end at
-the backend level in ``tests/test_registration_seam.py``. The synB0 and
-reanalysis entries still own their own execution until those conversions land.
+The full argv of every stage, per protocol, is pinned by the command snapshots
+(``tests/test_command_snapshot.py``); these tests cover the branches a snapshot
+cannot show -- failure, cancel, streaming, reverse-PE pairing, scratch handling.
 """
 
-from dti_alps.processing import registration
 from dti_alps.processing.messages import Log
 from dti_alps.processing.pipeline import PipelineRunner, PipelineState
 from tests.fakes import FakeToolRunner
@@ -57,40 +52,6 @@ def _find_call(fake, tool):
 
 
 # --- Command construction ---------------------------------------------------
-
-
-def test_denoising_issues_dwidenoise_with_input_and_output(tmp_path):
-    state = _make_state(tmp_path)
-    fake = FakeToolRunner()
-    runner = _runner(state, fake)
-
-    assert runner.run_denoising() is True
-
-    call = _find_call(fake, "dwidenoise")
-    assert state.dwi_path in call
-    assert state.denoised_dwi_path in call
-
-
-def test_preprocessing_argv_has_pe_dir_and_rpe_pair(tmp_path):
-    # User story 1: a given state must drive dwifslpreproc with -pe_dir AP and
-    # an -rpe_pair reverse-PE configuration.
-    state = _make_state(
-        tmp_path,
-        pe_direction="AP",
-        rpe_scheme="pair",
-        reverse_pe_path="/in/reverse_pe.nii.gz",
-    )
-    fake = FakeToolRunner()
-    runner = _runner(state, fake)
-
-    assert runner.run_preprocessing() is True
-
-    call = _find_call(fake, "dwifslpreproc")
-    assert "-pe_dir" in call
-    assert call[call.index("-pe_dir") + 1] == "AP"
-    assert "-rpe_pair" in call
-    assert "-se_epi" in call
-    assert "/in/reverse_pe.nii.gz" in call
 
 
 def _write_nifti(path, shape) -> str:
@@ -225,22 +186,6 @@ def test_streamed_lines_reach_log_callback(tmp_path):
     assert "denoise 100%" in runner.logs
 
 
-def test_single_fake_captures_every_pipeline_issued_command(tmp_path):
-    # User stories 6/7 (scoped to pipeline-issued commands): one injection point
-    # records the argv of every stage the pipeline drives directly.
-    state = _make_state(tmp_path, alps_method="ALPS-LAB")  # one tensor2metric pass
-    fake = FakeToolRunner()
-    runner = _runner(state, fake)
-
-    assert runner.run_denoising() is True
-    assert runner.run_degibbs() is True
-    assert runner.run_preprocessing() is True
-    assert runner.run_dti_fitting() is True
-
-    issued = {c[0] for c in fake.calls}
-    assert {"dwidenoise", "mrdegibbs", "dwifslpreproc", "dwi2tensor", "tensor2metric"} <= issued
-
-
 def test_failure_scripted_by_predicate_not_position(tmp_path):
     # User story 8: script the failure by what the command is, not its index in
     # the chain. DTI fitting issues dwi2tensor then tensor2metric; failing the
@@ -257,46 +202,7 @@ def test_failure_scripted_by_predicate_not_position(tmp_path):
 # --- Registration seam (closes deviation #2 for fsl) ------------------------
 
 
-def test_run_registration_forwards_runner_to_backend(tmp_path, monkeypatch):
-    # Deviation #2 closure (fsl): the single fake injected at the pipeline must
-    # reach the registration backend, so the backend's FSL commands cross the
-    # same seam. We assert the pipeline forwards *its own* runner into the
-    # FSLRegistration constructor -- the seam-crossing call. (run_registration
-    # then fails at the real check_available() gate because no FSL is installed;
-    # that is expected and not what this test is about. The backend actually
-    # routing FSL commands through that runner is covered in
-    # tests/test_registration_seam.py.)
-    state = _make_state(tmp_path)
-    fake = FakeToolRunner()
-    pipeline = _runner(state, fake)
-
-    captured: dict[str, object] = {}
-    real_cls = registration.FSLRegistration
-
-    def spy(runner=None):
-        captured["runner"] = runner
-        return real_cls(runner=runner)
-
-    monkeypatch.setattr(registration, "FSLRegistration", spy)
-
-    pipeline.run_registration()
-
-    assert captured["runner"] is fake
-
-
 # --- dwifslpreproc scratch directory -------------------------------------------
-
-
-def test_dwifslpreproc_scratch_goes_to_the_subject_output_dir(tmp_path):
-    # Left to itself dwifslpreproc makes its scratch directory in the cwd, i.e.
-    # wherever the app was launched from.
-    state = _make_state(tmp_path, rpe_scheme="none")
-    fake = FakeToolRunner()
-
-    assert _runner(state, fake).run_preprocessing() is True
-
-    call = _find_call(fake, "dwifslpreproc")
-    assert call[call.index("-scratch") + 1] == state.output_dir
 
 
 def test_explicit_scratch_option_is_not_overridden(tmp_path):

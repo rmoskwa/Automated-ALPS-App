@@ -48,21 +48,6 @@ def outcome(tmp_path_factory):
     return golden_run.read_outcome(output, SUBJECT)
 
 
-def test_the_run_places_every_roi_and_writes_every_results_file(outcome):
-    assert sorted(outcome["rois"]) == [
-        "rois",
-        "rois_adaptive",
-        "rois_square6",
-        "rois_square6_adaptive",
-    ]
-    assert sorted(outcome["alps"]) == [
-        "alps_results.csv",
-        "alps_results_rois_adaptive.csv",
-        "alps_results_square6.csv",
-        "alps_results_square6_adaptive.csv",
-    ]
-
-
 def test_roi_positions_and_alps_values_match_the_golden(outcome, request):
     if request.config.getoption(UPDATE_GOLDENS):
         unmet = golden_run.unmet_pins(TOOL_ENVIRONMENT, os.environ.get("FSLDIR"))
