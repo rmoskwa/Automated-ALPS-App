@@ -54,7 +54,7 @@ same `dti-alps` command.
 <summary><b>Download the AppImage</b> — no Python needed</summary>
 
 For a double-click file with no Python setup, grab the latest Linux **AppImage**
-from the [Releases page](https://github.com/rmoskwa/auto-DTI-ALPS/releases):
+from the [Releases page](https://github.com/rmoskwa/Automated-ALPS-App/releases):
 
 ```bash
 chmod +x dti-alps-*-x86_64.AppImage

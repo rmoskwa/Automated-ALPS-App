@@ -27,7 +27,7 @@ def _check_science_deps():
         sys.exit(1)
 
 
-RELEASES_URL = "https://github.com/rmoskwa/auto-DTI-ALPS/releases"
+RELEASES_URL = "https://github.com/rmoskwa/Automated-ALPS-App/releases"
 
 
 _MISSING_LIB_RE = re.compile(r"([\w.+-]+\.so[\w.]*): cannot open shared object file")
