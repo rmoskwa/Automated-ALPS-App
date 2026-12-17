@@ -572,6 +572,11 @@ class DTIALPSApplication(QMainWindow):
         w = getattr(self, name, None)
         return w.text() if w is not None else default
 
+    def _readout_raw(self) -> str:
+        """The readout field as the form takes it: text, locale-free, no unit."""
+        spin = getattr(self, "readout_spin", None)
+        return str(spin.value()) if spin is not None else str(config.DEFAULT_READOUT_TIME)
+
     def _checked(self, name: str, default: bool) -> bool:
         w = getattr(self, name, None)
         return w.isChecked() if w is not None else default
@@ -627,7 +632,7 @@ class DTIALPSApplication(QMainWindow):
             pe_direction=self._combo("pe_combo", config.DEFAULT_PE_DIRECTION),
             auto_pe_direction=self._checked("pe_auto_check", True),
             readout_auto=self._checked("readout_auto_check", True),
-            readout_raw=self._txt("readout_edit", str(config.DEFAULT_READOUT_TIME)),
+            readout_raw=self._readout_raw(),
             rpe_scheme=self._combo("rpe_combo", config.DEFAULT_RPE_SCHEME),
             use_synb0=self._checked("synb0_check", False),
             synb0_output_dir_raw=self._txt("synb0_output_dir_edit", ""),
@@ -1139,47 +1144,49 @@ class DTIALPSApplication(QMainWindow):
         params_group = QGroupBox("Common Parameters")
         params = QGridLayout(params_group)
 
-        # PE direction
-        params.addWidget(QLabel("PE Direction:"), 0, 0, Qt.AlignLeft)
-        self.pe_auto_check = QCheckBox("Auto from JSON")
-        self.pe_auto_check.setChecked(True)
-        self.pe_auto_check.toggled.connect(self._on_pe_auto_change)
-        params.addWidget(self.pe_auto_check, 0, 1, Qt.AlignLeft)
+        # Label, value, then the option -- each value beside its own label, the
+        # option greying the value out while it is on (PRD 0032).
+        params.addWidget(QLabel("PE Direction:"), 0, 0)
         self.pe_combo = QComboBox()
         self.pe_combo.addItems(config.PE_DIRECTIONS)
         self.pe_combo.setCurrentText(config.DEFAULT_PE_DIRECTION)
         self.pe_combo.setEnabled(False)  # auto mode
-        params.addWidget(self.pe_combo, 0, 2, Qt.AlignLeft)
+        params.addWidget(self.pe_combo, 0, 1)
+        self.pe_auto_check = QCheckBox("Auto from JSON")
+        self.pe_auto_check.setChecked(True)
+        self.pe_auto_check.toggled.connect(self._on_pe_auto_change)
+        params.addWidget(self.pe_auto_check, 0, 2)
 
-        # Readout time
-        params.addWidget(QLabel("Readout Time:"), 1, 0, Qt.AlignLeft)
+        params.addWidget(QLabel("Readout Time:"), 1, 0)
+        # A spinbox rules out unparseable input; the form still receives text,
+        # so the readiness check on it stays the backstop.
+        self.readout_spin = QDoubleSpinBox()
+        self.readout_spin.setDecimals(4)
+        self.readout_spin.setRange(0.0001, 1.0)
+        self.readout_spin.setSingleStep(0.001)
+        self.readout_spin.setSuffix(" s")
+        self.readout_spin.setValue(config.DEFAULT_READOUT_TIME)
+        self.readout_spin.setEnabled(False)  # auto mode
+        self.readout_spin.valueChanged.connect(self._update_run_button_state)
+        params.addWidget(self.readout_spin, 1, 1)
         self.readout_auto_check = QCheckBox("Auto from JSON/NIfTI")
         self.readout_auto_check.setChecked(True)
         self.readout_auto_check.toggled.connect(self._on_readout_auto_change)
-        params.addWidget(self.readout_auto_check, 1, 1, Qt.AlignLeft)
-        self.readout_edit = QLineEdit(str(config.DEFAULT_READOUT_TIME))
-        self.readout_edit.setEnabled(False)  # auto mode
-        self.readout_edit.textChanged.connect(self._update_run_button_state)
-        params.addWidget(self.readout_edit, 1, 2, Qt.AlignLeft)
-        params.addWidget(QLabel("(seconds)"), 1, 3, Qt.AlignLeft)
+        params.addWidget(self.readout_auto_check, 1, 2)
 
-        # RPE scheme
-        params.addWidget(QLabel("RPE Scheme:"), 2, 0, Qt.AlignLeft)
+        params.addWidget(QLabel("RPE Scheme:"), 2, 0)
         self.rpe_combo = QComboBox()
         self.rpe_combo.addItems(list(config.RPE_SCHEMES.keys()))
         self.rpe_combo.setCurrentText(config.DEFAULT_RPE_SCHEME)
         self.rpe_combo.currentTextChanged.connect(self._on_rpe_combo_change)
-        params.addWidget(self.rpe_combo, 2, 1, Qt.AlignLeft)
+        params.addWidget(self.rpe_combo, 2, 1)
         self.rpe_desc_label = QLabel(config.RPE_SCHEMES.get(config.DEFAULT_RPE_SCHEME, ""))
-        params.addWidget(self.rpe_desc_label, 2, 2, 1, 3, Qt.AlignLeft)
+        params.addWidget(self.rpe_desc_label, 2, 2)
 
-        # synB0-DISCO
-        self.synb0_check = QCheckBox("Use synB0-DISCO")
+        self.synb0_check = QCheckBox("Use synB0-DISCO outputs instead of dwifslpreproc")
         self.synb0_check.toggled.connect(self._on_synb0_toggle)
-        params.addWidget(self.synb0_check, 3, 0, 1, 2, Qt.AlignLeft)
-        synb0_desc = QLabel("Use pre-computed synB0-DISCO outputs instead of dwifslpreproc")
-        synb0_desc.setStyleSheet("color: gray;")
-        params.addWidget(synb0_desc, 3, 2, 1, 3, Qt.AlignLeft)
+        params.addWidget(self.synb0_check, 3, 1, 1, 2)
+        params.setColumnStretch(2, 1)
 
         layout.addWidget(params_group)
         self._raw_only_widgets.append(params_group)
@@ -1683,7 +1690,7 @@ class DTIALPSApplication(QMainWindow):
 
     def _on_readout_auto_change(self):
         """Enable the readout entry only in manual mode."""
-        self.readout_edit.setEnabled(not self.readout_auto_check.isChecked())
+        self.readout_spin.setEnabled(not self.readout_auto_check.isChecked())
         self._update_run_button_state()
 
     def _on_rpe_combo_change(self):
