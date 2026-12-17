@@ -319,7 +319,7 @@ class SubjectFiles:
         """Get a human-readable summary of discovered files."""
         parts = []
         if self.dwi_path:
-            parts.append("DWI")
+            parts.append("Diffusion image")
         if self.bvec_path:
             parts.append("bvec")
         if self.bval_path:
@@ -337,7 +337,7 @@ class SubjectFiles:
         """Get list of missing required files."""
         missing = []
         if not self.dwi_path:
-            missing.append("DWI image")
+            missing.append("diffusion image")
         if not self.bvec_path:
             missing.append("bvec file")
         if not self.bval_path:

@@ -279,7 +279,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     data.add_argument(
         "--dwi",
         metavar="FILE",
-        help="Single-subject escape hatch: the DWI image (requires --bvec/--bval)",
+        help="Single-subject escape hatch: the diffusion image (requires --bvec/--bval)",
     )
     data.add_argument("--bvec", metavar="FILE", help="Gradient directions for --dwi")
     data.add_argument("--bval", metavar="FILE", help="b-values for --dwi")

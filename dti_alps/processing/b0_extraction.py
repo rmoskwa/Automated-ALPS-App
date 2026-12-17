@@ -98,7 +98,7 @@ def validate_b0_exists(bvals_path: str, b0_threshold: float = 50.0) -> tuple[boo
     if n_b0 == 0:
         return (
             False,
-            f"No b0 volumes found in DWI data. All {n_total} volumes have b-value >= {b0_threshold}",
+            f"No b0 volumes found in the diffusion data. All {n_total} volumes have b-value >= {b0_threshold}",
             0,
         )
 

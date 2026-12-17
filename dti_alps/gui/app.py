@@ -1081,8 +1081,8 @@ class DTIALPSApplication(QMainWindow):
         self.subjects_tree.setRootIsDecorated(False)
         self.subjects_tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.subjects_tree.setColumnWidth(0, 150)
-        self.subjects_tree.setColumnWidth(1, 400)
-        self.subjects_tree.setColumnWidth(2, 220)
+        self.subjects_tree.setColumnWidth(1, 360)
+        self.subjects_tree.setColumnWidth(2, 280)
         folders_layout.addWidget(self.subjects_tree, stretch=1)
 
         btn_row = QHBoxLayout()

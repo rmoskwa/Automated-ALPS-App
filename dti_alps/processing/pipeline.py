@@ -258,7 +258,7 @@ class PipelineRunner:
         pair_path = self.state.get_output_path("b0_pair.nii.gz")
         self._log(
             "  Reverse PE image is a single volume; pairing it with the first "
-            f"b=0 volume of the DWI: {pair_path}"
+            f"b=0 volume of the diffusion data: {pair_path}"
         )
         b0_pair.build_b0_pair(
             commands.preprocessing_input_dwi(self.state),
@@ -338,7 +338,7 @@ class PipelineRunner:
         else:
             dwi_input = self.state.dwi_path
 
-        self._log(f"  Input DWI: {dwi_input}")
+        self._log(f"  Input diffusion data: {dwi_input}")
 
         # Create brain mask for eddy
         self._log("  Creating brain mask...")
@@ -425,7 +425,7 @@ class PipelineRunner:
         final_dwi = self.state.preprocessed_dwi_path
         if os.path.abspath(corrected_dwi) != os.path.abspath(final_dwi):
             shutil.copy(corrected_dwi, final_dwi)
-        self._log(f"  Corrected DWI saved to: {final_dwi}")
+        self._log(f"  Corrected diffusion data saved to: {final_dwi}")
 
         if os.path.exists(corrected_bvecs):
             final_bvecs = self.state.get_output_path("bvecs_preproc")
