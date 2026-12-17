@@ -1108,6 +1108,11 @@ class DTIALPSApplication(QMainWindow):
         # The GUI twin of the CLI's --id-depth. It sits with the subject list
         # because what it changes is the Subject ID column, which is a preview
         # of the output folder names the run will produce.
+        # What the depth does, said in place: the raw twin of the fitted panel's
+        # "Subject ID: ..." line (PRD 0032).
+        self.subject_id_hint = QLabel()
+        btn_row.addWidget(self.subject_id_hint)
+        btn_row.addSpacing(12)
         btn_row.addWidget(QLabel("ID depth:"))
         self.id_depth_spin = QSpinBox()
         self.id_depth_spin.setRange(1, 8)
@@ -1802,6 +1807,12 @@ class DTIALPSApplication(QMainWindow):
         self.set_rpe_btn.setEnabled(rpe)
         self.set_rpe_action.setEnabled(rpe)
         self.clear_subjects_btn.setEnabled(rows > 0)
+        self.subject_id_hint.setText(
+            _subject_id_hint(
+                self.id_depth_spin.value(),
+                self.subject_files_list[0].subject_id if self.subject_files_list else None,
+            )
+        )
 
     def _set_reverse_pe_for_selected(self):
         """Let the user choose the reverse-PE image of the selected subject(s)."""
@@ -3512,6 +3523,14 @@ class DTIALPSApplication(QMainWindow):
 
         self.log_text.appendPlainText(format_log_line(message, datetime.now()))
         self.log_text.ensureCursorVisible()
+
+
+def _subject_id_hint(depth: int, example: str | None) -> str:
+    """The line beside the ID-depth spinner: what ``depth`` names, with an example."""
+    names = "folder name" if depth == 1 else "folder names"
+    if example is None:
+        return f"Subject ID: the last {depth} {names} of each run's path"
+    return f"Subject ID: last {depth} {names}, e.g. {example}"
 
 
 def _bold(label: QLabel) -> QLabel:
