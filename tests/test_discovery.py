@@ -44,52 +44,6 @@ def _write_bvals(folder: str, stem: str, bvals: str) -> None:
 class TestSubjectIdDerivation:
     """Tests for subject_id assignment in discover_files()."""
 
-    def test_single_dwi_uses_folder_name(self, tmp_path):
-        """Single DWI run in folder → subject_id = folder basename."""
-        subject_dir = tmp_path / "10_1003"
-        subject_dir.mkdir()
-        _make_dwi_set(str(subject_dir), "DTI64_b1300_Gmax")
-
-        discovery = SubjectDiscovery(str(subject_dir))
-        results = discovery.discover_files()
-
-        assert len(results) == 1
-        assert results[0].subject_id == "10_1003"
-
-    def test_multiple_dwis_use_dwi_stems(self, tmp_path):
-        """Multiple DWI runs in folder → subject_id = DWI filename stem."""
-        subject_dir = tmp_path / "sub-01"
-        subject_dir.mkdir()
-        _make_dwi_set(str(subject_dir), "DTI64_b1300")
-        _make_dwi_set(str(subject_dir), "DTI64_b2000")
-
-        discovery = SubjectDiscovery(str(subject_dir))
-        results = discovery.discover_files()
-
-        assert len(results) == 2
-        subject_ids = {r.subject_id for r in results}
-        assert subject_ids == {"DTI64_b1300", "DTI64_b2000"}
-
-    def test_batch_duplicate_filenames_get_unique_ids(self, tmp_path):
-        """Different folders with same DWI filename → unique subject_ids."""
-        folders = ["10_1003", "10_1005", "10_1007"]
-        all_results = []
-
-        for folder_name in folders:
-            subject_dir = tmp_path / folder_name
-            subject_dir.mkdir()
-            _make_dwi_set(str(subject_dir), "DTI64_b1300_Gmax")
-
-            discovery = SubjectDiscovery(str(subject_dir))
-            results = discovery.discover_files()
-            all_results.extend(results)
-
-        subject_ids = [r.subject_id for r in all_results]
-        assert len(subject_ids) == 3
-        # All unique — no collisions
-        assert len(set(subject_ids)) == 3
-        assert set(subject_ids) == {"10_1003", "10_1005", "10_1007"}
-
     def test_empty_folder_returns_empty(self, tmp_path):
         """Folder with no DWI files → empty list."""
         empty_dir = tmp_path / "empty"

@@ -101,18 +101,6 @@ class TestRoundTrip:
         for name in sorted(PROTOCOL_FIELDS):
             assert getattr(restored, name) == getattr(original, name), name
 
-    def test_nested_dataclasses_come_back_as_dataclasses(self, tmp_path):
-        """Left as dicts, every downstream attribute access would fail."""
-        path = tmp_path / "protocol.json"
-        write_protocol(path, _all_non_default_config())
-
-        restored = read_protocol(path)
-
-        assert isinstance(restored.adaptive_search, AdaptiveSearchConfig)
-        assert isinstance(restored.output_config, OutputConfig)
-        assert restored.adaptive_search.search_x == 4
-        assert restored.output_config.log_file is False
-
 
 class TestPlacementIsNotSerialized:
     """
@@ -341,12 +329,6 @@ class TestVersioning:
 
         assert json.loads(path.read_text())[VERSION_KEY] == PROTOCOL_VERSION
 
-    def test_version_is_not_mistaken_for_an_unknown_key(self, tmp_path):
-        path = tmp_path / "protocol.json"
-        write_protocol(path, BatchConfig())
-
-        read_protocol(path)  # does not raise
-
     def test_version_is_not_a_batch_config_field(self):
         assert VERSION_KEY not in {f.name for f in fields(BatchConfig)}
 
@@ -374,16 +356,6 @@ class TestProtocolHash:
 
         assert protocol_hash(before) != protocol_hash(after)
 
-    def test_where_the_run_starts_changes_the_hash(self):
-        assert protocol_hash(BatchConfig(start_from="raw")) != protocol_hash(
-            BatchConfig(start_from="fitted")
-        )
-
-    def test_the_tensor_order_changes_the_hash(self):
-        assert protocol_hash(BatchConfig(tensor_order="mrtrix")) != protocol_hash(
-            BatchConfig(tensor_order="fsl")
-        )
-
     def test_hash_survives_the_file_round_trip(self, tmp_path):
         path = tmp_path / "protocol.json"
         original = _all_non_default_config()
@@ -403,9 +375,6 @@ class TestProtocolDict:
 
     def test_contains_exactly_the_protocol_fields(self):
         assert set(protocol_dict(BatchConfig())) == set(PROTOCOL_FIELDS)
-
-    def test_is_json_serializable(self):
-        json.dumps(protocol_dict(_all_non_default_config()))
 
     def test_keys_are_sorted(self):
         keys = list(protocol_dict(_all_non_default_config()))

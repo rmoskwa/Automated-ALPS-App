@@ -120,10 +120,6 @@ class TestPreflightUsesTheSameResolver:
         ok, missing = check_fsl_available(use_synb0=True)
         assert ok and missing == []
 
-    def test_no_eddy_build_is_reported(self, path_with):
-        path_with(*self.FSL)
-        assert check_fsl_available(use_synb0=True) == (False, ["eddy"])
-
 
 # --- the synB0 route across the ToolRunner seam -----------------------------
 

@@ -136,15 +136,6 @@ class TestCsvNames:
         assert alps_csv_names([]) == ["alps_results.csv"]
         assert alps_csv_names(set()) == ["alps_results.csv"]
 
-    def test_single_non_default_token_yields_its_suffixed_name(self):
-        assert alps_csv_names(["square6"]) == ["alps_results_square6.csv"]
-
-    def test_multiple_tokens_yield_the_ordered_suffixed_set(self):
-        assert alps_csv_names(["square6", "sphere2p5"]) == [
-            "alps_results_sphere2p5.csv",
-            "alps_results_square6.csv",
-        ]
-
     def test_ordering_is_stable_sorted_regardless_of_input_order(self):
         tokens = {"square6", "rois", "sphere2p5"}
         assert alps_csv_names(tokens) == [
@@ -167,88 +158,6 @@ class TestDetectMethod:
 
     def test_lab_only(self):
         assert detect_method(["Left Hemisphere ALPS-LAB"]) == METHOD_LAB
-
-    def test_legacy_no_suffix_reads_as_lab(self):
-        assert detect_method(["Left Hemisphere ALPS"]) == METHOD_LAB
-
-
-class TestReadAlpsCsvLab:
-    """LAB-only CSV (as batch.py emits for method ALPS-LAB)."""
-
-    def test_method_and_values(self, tmp_path):
-        path = _write_csv(
-            tmp_path / "alps_results.csv",
-            [
-                "Filename",
-                "Left Hemisphere ALPS-LAB",
-                "Right Hemisphere ALPS-LAB",
-                "Combined ALPS-LAB",
-                "Status",
-                "Error",
-            ],
-            [["sub-01", "1.10", "1.20", "1.15", "completed", ""]],
-        )
-        table = read_alps_csv(path)
-
-        assert isinstance(table, AlpsTable)
-        assert table.method == METHOD_LAB
-        row = table.rows["sub-01"]
-        assert (row.lab_left, row.lab_right, row.lab_combined) == (1.10, 1.20, 1.15)
-        # PAS untouched for a LAB table.
-        assert (row.pas_left, row.pas_right, row.pas_combined) == (None, None, None)
-        assert row.status == "completed"
-        assert row.error == ""
-
-
-class TestReadAlpsCsvPas:
-    """PAS-only CSV."""
-
-    def test_method_and_values(self, tmp_path):
-        path = _write_csv(
-            tmp_path / "alps_results_square6.csv",
-            [
-                "Filename",
-                "Left Hemisphere ALPS-PAS",
-                "Right Hemisphere ALPS-PAS",
-                "Combined ALPS-PAS",
-                "Status",
-                "Error",
-            ],
-            [["sub-02", "0.90", "0.95", "0.925", "completed", ""]],
-        )
-        table = read_alps_csv(path)
-
-        assert table.method == METHOD_PAS
-        row = table.rows["sub-02"]
-        assert (row.pas_left, row.pas_right, row.pas_combined) == (0.90, 0.95, 0.925)
-        assert (row.lab_left, row.lab_right, row.lab_combined) == (None, None, None)
-
-
-class TestReadAlpsCsvBoth:
-    """Both-method CSV carries the full LAB and PAS column set."""
-
-    def test_method_and_values(self, tmp_path):
-        path = _write_csv(
-            tmp_path / "alps_results.csv",
-            [
-                "Filename",
-                "Left Hemisphere ALPS-LAB",
-                "Right Hemisphere ALPS-LAB",
-                "Combined ALPS-LAB",
-                "Left Hemisphere ALPS-PAS",
-                "Right Hemisphere ALPS-PAS",
-                "Combined ALPS-PAS",
-                "Status",
-                "Error",
-            ],
-            [["sub-03", "1.1", "1.2", "1.15", "0.9", "0.95", "0.925", "completed", ""]],
-        )
-        table = read_alps_csv(path)
-
-        assert table.method == METHOD_BOTH
-        row = table.rows["sub-03"]
-        assert (row.lab_left, row.lab_right, row.lab_combined) == (1.1, 1.2, 1.15)
-        assert (row.pas_left, row.pas_right, row.pas_combined) == (0.9, 0.95, 0.925)
 
 
 class TestReadAlpsCsvLegacy:

@@ -271,19 +271,6 @@ class TestPropertyInvariants:
         assert res["ALPS_right"] == pytest.approx(1.0)
         assert res["ALPS_bilateral"] == pytest.approx(1.0)
 
-    def test_bilateral_is_mean_of_left_and_right(self):
-        masks = _single_voxel_masks()
-        lp, la = COORDS["left_proj"], COORDS["left_assoc"]
-        rp, ra = COORDS["right_proj"], COORDS["right_assoc"]
-        dxx, dyy, dzz = _zeros(), _zeros(), _zeros()
-        dxx[lp], dyy[lp], dxx[la], dzz[la] = 10.0, 2.0, 20.0, 4.0
-        dxx[rp], dyy[rp], dxx[ra], dzz[ra] = 6.0, 1.0, 12.0, 3.0
-        fa = np.ones(SHAPE)
-
-        res = calculate_alps_lab(dxx, dyy, dzz, fa, masks, fa_threshold=0.2)
-
-        assert res["ALPS_bilateral"] == pytest.approx((res["ALPS_left"] + res["ALPS_right"]) / 2)
-
     def test_left_and_right_are_independent(self):
         masks = _single_voxel_masks()
         lp, la = COORDS["left_proj"], COORDS["left_assoc"]

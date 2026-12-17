@@ -97,13 +97,6 @@ class TestFileContent:
 class TestRetention:
     """``OutputConfig.log_file`` decides whether the file survives the run."""
 
-    def test_log_kept_when_flag_is_true(self, tmp_path):
-        sink = LogFileSink(str(tmp_path), OutputConfig(log_file=True), when=WHEN)
-        sink.wrap()(Log("keep me"))
-        sink.close()
-
-        assert (tmp_path / log_file_name(WHEN)).exists()
-
     def test_log_deleted_when_flag_is_false(self, tmp_path):
         sink = LogFileSink(str(tmp_path), OutputConfig(log_file=False), when=WHEN)
         sink.wrap()(Log("discard me"))

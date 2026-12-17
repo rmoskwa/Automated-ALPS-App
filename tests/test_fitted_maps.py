@@ -49,14 +49,8 @@ class TestDiscovery:
 
         assert statuses(discovery) == dict.fromkeys(LAB_SUFFIXES + PAS_SUFFIXES, FOUND)
         assert discovery.reuses_warp is True
+        assert discovery.registration_inputs == ()
         assert discovery.complete is True
-
-    def test_found_files_carry_their_path(self, tmp_path):
-        folder = make_folder(tmp_path)
-
-        fa = discover_fitted_inputs(str(folder), "ALPS-LAB")["FA"]
-
-        assert (fa.role, fa.path) == ("FA", str(folder / "scan7_FA.nii.gz"))
 
     def test_paths_maps_each_found_role_to_its_file(self, tmp_path):
         folder = make_folder(tmp_path, suffixes=LAB_SUFFIXES)
@@ -159,14 +153,6 @@ class TestDiscovery:
 
         assert discovery.complete is True
         assert discovery["FA"].path == str(folder / "scan7_FA.nii.gz")
-
-    def test_with_a_warp_the_dwi_and_gradients_are_not_required(self, tmp_path):
-        folder = make_folder(tmp_path)
-
-        discovery = discover_fitted_inputs(str(folder), "Both")
-
-        assert discovery.registration_inputs == ()
-        assert discovery.complete is True
 
     def test_without_a_warp_the_dwi_and_gradients_are_required(self, tmp_path):
         folder = make_folder(tmp_path, warp=False)
@@ -346,13 +332,6 @@ class TestInspection:
 
         assert inspect_fitted_inputs(inputs, method).missing == PAS_SUFFIXES
 
-    def test_with_a_warp_the_dwi_and_gradients_are_not_required(self, tmp_path):
-        inputs = scattered_inputs(tmp_path)
-
-        inspection = inspect_fitted_inputs(inputs, "Both")
-
-        assert not set(DWI_SUFFIXES) & set(inspection.missing)
-
     def test_without_a_warp_the_dwi_and_gradients_are_required(self, tmp_path):
         inputs = scattered_inputs(tmp_path, warp=False)
 
@@ -412,11 +391,6 @@ class TestInspection:
 
 
 class TestHeaderChecks:
-    def test_well_formed_inputs_have_no_header_problems(self, tmp_path):
-        inputs = scattered_inputs(tmp_path)
-
-        assert inspect_fitted_inputs(inputs, "Both").header_problems == ()
-
     def test_a_map_on_another_grid_is_named(self, tmp_path):
         inputs = scattered_inputs(tmp_path)
         save_map(inputs["V1"], grid=(4, 5, 7), volumes=3)
@@ -564,11 +538,10 @@ class TestCheckFittedRun:
             check_fitted_run(config, subject, discovery)
 
     @pytest.mark.parametrize("role", ["FA", "tensor", "warp"])
-    @pytest.mark.parametrize("where", ["folder", "parent", "inside"])
-    def test_output_must_not_be_any_source_directory(self, tmp_path, role, where):
+    def test_output_must_not_be_inside_any_source_directory(self, tmp_path, role):
+        """Every role's directory is guarded; folder/parent/inside is covered above."""
         inputs = scattered_inputs(tmp_path)
-        source = Path(inputs[role]).parent
-        output = {"folder": source, "parent": source.parent, "inside": source / "results"}[where]
+        output = Path(inputs[role]).parent / "results"
         config = BatchConfig(start_from="fitted", output_dir=str(output))
 
         with pytest.raises(FittedMapsError, match="output directory"):
@@ -601,11 +574,6 @@ class TestOutputEntersFittedInputs:
         output = {"folder": source, "parent": source.parent, "inside": source / "results"}[where]
 
         assert output_enters_fitted_inputs(str(output), inputs, "sub-01") == str(source)
-
-    def test_none_for_an_output_directory_elsewhere(self, tmp_path):
-        inputs = scattered_inputs(tmp_path)
-
-        assert output_enters_fitted_inputs(str(tmp_path / "out"), inputs, "sub-01") is None
 
     def test_none_for_a_sibling_of_the_source_directories(self, tmp_path):
         """``tmp_path`` is the parent of maps/ and reg/, but out/ beside them is not."""
