@@ -897,12 +897,21 @@ class DTIALPSApplication(QMainWindow):
 
         sidebar_layout.addStretch()
 
-        # Right content area: a titled group wrapping the resident page stack.
-        self.content_group = QGroupBox("Settings")
-        content_layout = QVBoxLayout(self.content_group)
+        # Right content area: a plain page heading over the resident page stack.
+        # No box around the page -- the sidebar already says where you are, and a
+        # border here nests every page's own groups one level deeper (PRD 0032).
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        self.page_heading = QLabel()
+        heading_font = self.page_heading.font()
+        heading_font.setBold(True)
+        heading_font.setPointSizeF(heading_font.pointSizeF() + 4)
+        self.page_heading.setFont(heading_font)
+        content_layout.addWidget(self.page_heading)
         self.content_stack = QStackedWidget()
-        content_layout.addWidget(self.content_stack)
-        body.addWidget(self.content_group, stretch=1)
+        content_layout.addWidget(self.content_stack, stretch=1)
+        body.addWidget(content, stretch=1)
 
         # Build all pages (resident). Console first (drain target); the rest are
         # filled in by later regions.
@@ -950,7 +959,7 @@ class DTIALPSApplication(QMainWindow):
         """Show ``page_id``, title the content area, and mark its nav button."""
         self.current_page = page_id
         self.content_stack.setCurrentWidget(self.pages[page_id])
-        self.content_group.setTitle(self.page_titles[page_id])
+        self.page_heading.setText(self.page_titles[page_id])
         if page_id in self.advanced_page_ids:
             self.advanced_toggle.setChecked(True)
         self.nav_buttons[page_id].setChecked(True)
