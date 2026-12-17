@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QPainter, QPalette
+from PySide6.QtGui import QAction, QBrush, QColor, QPainter, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -758,6 +758,9 @@ class DTIALPSApplication(QMainWindow):
         self.run_btn.setEnabled(readiness.can_run and not running)
         self._update_readiness_strip(readiness, running, blockers)
         self._refresh_fitted_panel(form_state, subjects, fitted)
+        # Every change to either list ends here, so the list buttons follow it.
+        self._update_subject_list_buttons()
+        self._update_fitted_list_buttons()
         # The copyable command mirrors the same paths, so it refreshes on the
         # same signal the Run button does rather than needing its own wiring.
         self._refresh_equivalent_command()
@@ -1073,24 +1076,34 @@ class DTIALPSApplication(QMainWindow):
         btn_row = QHBoxLayout()
         add_btn = QPushButton("Add Folder...")
         add_btn.clicked.connect(self._add_subject_folder)
-        remove_btn = QPushButton("Remove Selected")
-        remove_btn.clicked.connect(self._remove_selected_subjects)
-        clear_btn = QPushButton("Clear All")
-        clear_btn.clicked.connect(self._clear_all_subjects)
         btn_row.addWidget(add_btn)
-        btn_row.addWidget(remove_btn)
-        btn_row.addWidget(clear_btn)
+        self.remove_subjects_btn = QPushButton("Remove Selected")
+        self.remove_subjects_btn.clicked.connect(self._remove_selected_subjects)
+        btn_row.addWidget(self.remove_subjects_btn)
         # Discovery only guesses the reverse-PE image from file names; this is
         # the GUI twin of the CLI's --rpe, for when the guess is wrong or absent.
-        rpe_btn = QPushButton("Set Reverse PE Image...")
-        rpe_btn.setToolTip(
+        self.set_rpe_btn = QPushButton("Set Reverse PE Image...")
+        self.set_rpe_btn.setToolTip(
             "Choose the reverse phase-encoding b=0 image for the selected subject(s).\n"
             "It is used when the RPE scheme is 'pair'; the Reverse PE Image column\n"
             "shows what each subject currently has."
         )
-        rpe_btn.clicked.connect(self._set_reverse_pe_for_selected)
-        btn_row.addWidget(rpe_btn)
+        self.set_rpe_btn.clicked.connect(self._set_reverse_pe_for_selected)
+        btn_row.addWidget(self.set_rpe_btn)
+        # Set apart: it empties the whole list, not the selection.
+        btn_row.addSpacing(24)
+        self.clear_subjects_btn = QPushButton("Clear All")
+        self.clear_subjects_btn.clicked.connect(self._clear_all_subjects)
+        btn_row.addWidget(self.clear_subjects_btn)
         btn_row.addStretch()
+
+        self.remove_subjects_action = QAction("Remove", self.subjects_tree)
+        self.remove_subjects_action.triggered.connect(self._remove_selected_subjects)
+        self.set_rpe_action = QAction("Set Reverse PE Image...", self.subjects_tree)
+        self.set_rpe_action.triggered.connect(self._set_reverse_pe_for_selected)
+        self.subjects_tree.addActions([self.remove_subjects_action, self.set_rpe_action])
+        self.subjects_tree.setContextMenuPolicy(Qt.ActionsContextMenu)
+        self.subjects_tree.itemSelectionChanged.connect(self._update_subject_list_buttons)
 
         # The GUI twin of the CLI's --id-depth. It sits with the subject list
         # because what it changes is the Subject ID column, which is a preview
@@ -1243,9 +1256,14 @@ class DTIALPSApplication(QMainWindow):
         )
         add.clicked.connect(self._add_fitted_folder)
         row.addWidget(add)
-        remove = QPushButton("Remove Selected")
-        remove.clicked.connect(self._remove_selected_fitted_folders)
-        row.addWidget(remove)
+        self.remove_fitted_btn = QPushButton("Remove Selected")
+        self.remove_fitted_btn.clicked.connect(self._remove_selected_fitted_folders)
+        row.addWidget(self.remove_fitted_btn)
+        self.remove_fitted_action = QAction("Remove", self.fitted_folders_tree)
+        self.remove_fitted_action.triggered.connect(self._remove_selected_fitted_folders)
+        self.fitted_folders_tree.addAction(self.remove_fitted_action)
+        self.fitted_folders_tree.setContextMenuPolicy(Qt.ActionsContextMenu)
+        self.fitted_folders_tree.itemSelectionChanged.connect(self._update_fitted_list_buttons)
         recheck = QPushButton("Re-check")
         recheck.setToolTip("Look at every folder and the chosen files again.")
         recheck.clicked.connect(lambda: self._recheck_fitted_folders())
@@ -1466,6 +1484,12 @@ class DTIALPSApplication(QMainWindow):
         )
         self._log(f"Added {len(add.paths)} fitted-maps folder(s) from {path}")
         self._update_run_button_state()
+
+    def _update_fitted_list_buttons(self) -> None:
+        """Enable Remove only while a folder is selected."""
+        selected = bool(self.fitted_folders_tree.selectedItems())
+        self.remove_fitted_btn.setEnabled(selected)
+        self.remove_fitted_action.setEnabled(selected)
 
     def _remove_selected_fitted_folders(self) -> None:
         """Take the selected folders off the list."""
@@ -1765,6 +1789,19 @@ class DTIALPSApplication(QMainWindow):
         item.setText(2, subject.get_files_summary())
         item.setText(3, os.path.basename(reverse_pe))
         item.setToolTip(3, reverse_pe)
+
+    def _update_subject_list_buttons(self) -> None:
+        """Enable each list action only when it has something to act on."""
+        tree = self.subjects_tree
+        rows = tree.topLevelItemCount()
+        selected = bool(tree.selectedItems())
+        self.remove_subjects_btn.setEnabled(selected)
+        self.remove_subjects_action.setEnabled(selected)
+        # A lone subject needs no selection: it is the one the image is for.
+        rpe = selected or rows == 1
+        self.set_rpe_btn.setEnabled(rpe)
+        self.set_rpe_action.setEnabled(rpe)
+        self.clear_subjects_btn.setEnabled(rows > 0)
 
     def _set_reverse_pe_for_selected(self):
         """Let the user choose the reverse-PE image of the selected subject(s)."""
