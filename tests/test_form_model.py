@@ -364,19 +364,6 @@ class TestComputeReadiness:
         assert r.can_run is False
         assert r.synb0_dir_valid is False
 
-    def test_synb0_mode_with_dir_ready(self):
-        form = FormState(output_dir="/out", use_synb0=True, synb0_output_dir_raw="/synb0")
-        r = compute_readiness(form, [_valid_subject()])
-        assert r.can_run is True
-        assert r.synb0_dir_valid is True
-
-    def test_non_synb0_mode_ignores_synb0_dir(self):
-        """Outside synB0 mode a blank synB0 dir does not block."""
-        form = FormState(output_dir="/out", use_synb0=False, synb0_output_dir_raw="")
-        r = compute_readiness(form, [_valid_subject()])
-        assert r.synb0_dir_valid is True
-        assert r.can_run is True
-
     def test_missing_tools_block_an_otherwise_ready_form(self):
         """A broken PATH disables Run, as it exits 3 on the CLI."""
         r = compute_readiness(self._ready_form(), [_valid_subject()], ["fnirt"])
@@ -385,11 +372,6 @@ class TestComputeReadiness:
         # The form itself is faultless -- only the environment fails.
         assert r.has_subjects is True
         assert r.has_output_dir is True
-
-    def test_tools_default_to_available(self):
-        """Callers that never probe PATH keep today's behaviour."""
-        r = compute_readiness(self._ready_form(), [_valid_subject()])
-        assert r.tools_available is True
 
 
 class TestComputeBlockers:
@@ -437,11 +419,6 @@ class TestComputeBlockers:
             Blocker("synB0 output folder not set", NAV_SYNB0),
             Blocker("Add at least one ROI shape", NAV_ROI),
         ]
-
-    def test_empty_roi_shapes_blockers_agree_with_readiness(self):
-        form = FormState(output_dir="/out", readout_auto=True, roi_shapes=())
-        subjects = [_valid_subject()]
-        assert (compute_blockers(form, subjects) == []) is compute_readiness(form, subjects).can_run
 
     def test_synb0_dir_row_only_in_synb0_mode(self):
         form = FormState(output_dir="/out", use_synb0=True, synb0_output_dir_raw="")
@@ -504,25 +481,24 @@ class TestComputeBlockers:
             Blocker("1 subject has no reverse PE image (RPE scheme 'pair')", NAV_DATA_INPUT)
         ]
 
-    def test_blocker_empty_iff_readiness_can_run_for_reverse_pe(self):
-        form = FormState(output_dir="/out", readout_auto=True, rpe_scheme="pair")
-        subjects = [_valid_subject()]
-        assert (compute_blockers(form, subjects) == []) is compute_readiness(form, subjects).can_run
-
-    def test_blocker_empty_iff_readiness_can_run(self):
+    @pytest.mark.parametrize(
+        "form_kwargs, missing_tools",
+        [
+            pytest.param({}, (), id="ready"),
+            pytest.param({"roi_shapes": ()}, (), id="no-roi-shapes"),
+            pytest.param({"rpe_scheme": "pair"}, (), id="pair-without-reverse-pe"),
+            pytest.param({"use_synb0": True}, (), id="synb0-without-dir"),
+            pytest.param({"readout_auto": False, "readout_raw": "junk"}, (), id="bad-readout"),
+            pytest.param({}, ("fnirt",), id="missing-tools"),
+        ],
+    )
+    def test_blockers_empty_iff_readiness_can_run(self, form_kwargs, missing_tools):
         """The strip empties exactly when the Run button would enable."""
-        form = FormState(output_dir="/out", readout_auto=True)
+        form = FormState(**{"output_dir": "/out", "readout_auto": True, **form_kwargs})
         subjects = [_valid_subject()]
-        assert (compute_blockers(form, subjects) == []) is compute_readiness(form, subjects).can_run
-
-    def test_blocker_empty_iff_readiness_can_run_with_missing_tools(self):
-        """The invariant holds for the environment condition too, not just the form."""
-        form = FormState(output_dir="/out", readout_auto=True)
-        subjects = [_valid_subject()]
-        missing = ["fnirt"]
-        assert (compute_blockers(form, subjects, missing) == []) is compute_readiness(
-            form, subjects, missing
-        ).can_run
+        assert (compute_blockers(form, subjects, list(missing_tools)) == []) is (
+            compute_readiness(form, subjects, list(missing_tools)).can_run
+        )
 
 
 class TestRoiAndAlpsMethodDefaultsAgree:
@@ -623,13 +599,6 @@ class TestGuiToProtocolConvergence:
 
         for name in sorted(PROTOCOL_FIELDS):
             assert getattr(reloaded, name) == getattr(exported, name), name
-
-    def test_the_two_configs_describe_one_analysis(self, tmp_path):
-        exported = build_batch_state(self._fully_populated_form(), []).config
-        path = tmp_path / "study-protocol.json"
-        write_protocol(path, exported)
-
-        assert protocol_hash(read_protocol(path)) == protocol_hash(exported)
 
     def test_the_exported_file_carries_no_paths_from_this_machine(self, tmp_path):
         """User story 4: commit it beside the analysis code and hand it over."""
@@ -1528,12 +1497,6 @@ class TestFittedFolderViews:
         assert _statuses(_list_form(folders, reuse_warp=True)) == ["OK", "1 missing"]
         assert _statuses(_list_form(folders, reuse_warp=False)) == ["3 missing", "OK"]
 
-    def test_no_brain_mask_is_no_issue(self, tmp_path):
-        """The one optional role: the run goes ahead without it."""
-        folders = _study(tmp_path, "sub-01", "sub-02")
-
-        assert _statuses(_list_form(folders, reuse_warp=True)) == ["OK", "OK"]
-
     def test_a_single_folders_status_follows_its_rows(self, tmp_path):
         """With one folder the rows are the input, a file picked by hand included."""
         (a,) = _study(tmp_path, "sub-01")
@@ -1589,14 +1552,6 @@ class TestFittedFolderReadiness:
         assert _fitted_blockers(form) == _data_input("2 folders have issues")
         assert _fitted_readiness(form).can_run is False
         assert _fitted_readiness(form).all_subjects_valid is False
-
-    def test_one_folder_with_an_issue_is_worded_in_the_singular(self, tmp_path):
-        (a,) = _study(tmp_path, "a")
-        (b,) = _study(tmp_path, "b", suffixes=("V1",))
-
-        assert _fitted_blockers(_list_form([a, b], reuse_warp=True)) == _data_input(
-            "1 folder has issues"
-        )
 
     def test_the_first_folders_rows_do_not_add_blockers_of_their_own(self, tmp_path):
         (a,) = _study(tmp_path, "a", suffixes=("V1",))

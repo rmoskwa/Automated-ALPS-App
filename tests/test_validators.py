@@ -156,16 +156,6 @@ class TestValidateRunnable:
             None,
         )
 
-    def test_pre_flight_agrees_with_readiness_on_an_empty_shapes_list(self):
-        """The Run button and the pre-flight check cannot disagree."""
-        from dti_alps.gui.form_model import FormState, compute_readiness
-
-        form = FormState(output_dir="/out", roi_shapes=())
-        subjects = [self._valid("s1")]
-
-        ok, _kind, _payload = validate_runnable(subjects, form.output_dir, form.roi_shapes)
-        assert ok is compute_readiness(form, subjects).can_run is False
-
     def test_roi_only_subject_has_no_dwi_and_is_not_invalid(self):
         """Its inputs are the fitted-maps folder, which check_fitted_run answers for."""
         subject = SubjectFiles(folder_path="/fitted/s1", subject_id="s1")

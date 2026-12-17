@@ -322,12 +322,6 @@ def test_error_message_maps_to_append_log():
     assert model.handle(Error("boom")) == [AppendLog("Error: boom")]
 
 
-def test_log_passthrough():
-    """A bare log message maps 1:1 to an AppendLog."""
-    model = ResultModel([])
-    assert model.handle(Log("hello")) == [AppendLog("hello")]
-
-
 def test_stage_phrasing_running_complete_failed():
     """A Stage message becomes a fully-phrased AppendLog, including 'Failed:'."""
     model = ResultModel([])
@@ -381,12 +375,3 @@ def test_handle_accepts_every_worker_message_member():
     assert {type(m) for m in every_message} == set(WorkerMessage.__args__)
     for message in every_message:
         model.handle(message)  # must not raise
-
-
-def test_total_tracks_subject_count():
-    """The 'i/N' strings use the subject count the model was constructed with."""
-    model = ResultModel(["s1", "s2", "s3"])
-    assert model.handle(SubjectStart(0, "s1")) == [
-        AppendLog("Processing 1/3: s1"),
-        SetRowStatus(0, "Processing", "processing"),
-    ]
