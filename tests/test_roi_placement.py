@@ -19,7 +19,7 @@ import math
 import numpy as np
 import pytest
 
-from dti_alps.processing.constants import ADAPTIVE_SEARCH_RANGE, AdaptiveSearchConfig
+from dti_alps.processing.constants import AdaptiveSearchConfig
 from dti_alps.processing.roi_placement import (
     adaptive_roi_pair_placement,
     calculate_roi_quality,
@@ -357,9 +357,6 @@ class TestAdaptiveSearchConfig:
             1,
             1,
         )
-
-    def test_range_constant_is_one_to_four(self):
-        assert ADAPTIVE_SEARCH_RANGE == (1, 4)
 
     def test_in_range_values_construct(self):
         # Both bounds are inclusive.

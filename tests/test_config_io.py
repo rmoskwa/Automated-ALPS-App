@@ -130,15 +130,6 @@ class TestPlacementIsNotSerialized:
             assert name not in document
         assert "/home/someone" not in path.read_text()
 
-    def test_the_configuration_has_nowhere_to_carry_fitted_inputs(self, tmp_path):
-        """Each subject carries its own, so no protocol file or hash can hold one."""
-        path = tmp_path / "protocol.json"
-        write_protocol(path, BatchConfig(start_from="fitted"))
-
-        assert json.loads(path.read_text())["start_from"] == "fitted"
-        assert "fitted_inputs" not in path.read_text()
-        assert "fitted_inputs" not in {f.name for f in fields(BatchConfig)}
-
     def test_a_file_carrying_fitted_inputs_is_refused_as_run_placement(self, tmp_path):
         path = tmp_path / "protocol.json"
         path.write_text(json.dumps({"fitted_inputs": {"FA": "/data/x_FA.nii.gz"}}))

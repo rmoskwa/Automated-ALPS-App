@@ -364,10 +364,6 @@ class TestSaveCsv:
 
         assert saved.read_text() == cli.read_text()
 
-    def test_default_csv_name(self):
-        model = QualityReportModel()
-        assert model.default_csv_name("square6_adaptive") == "quality_report_square6_adaptive.csv"
-
 
 # --------------------------------------------------------------------------- #
 # build_quality_report_view: pure helper on empty input

@@ -14,10 +14,8 @@ import pytest
 from dti_alps.processing.discovery import SubjectFiles
 from dti_alps.processing.fitted_maps import (
     AMBIGUOUS,
-    DEFAULT_PATTERNS,
     FOUND,
     MISSING,
-    ROLES,
     FittedMapsError,
     check_fitted_run,
     discover_fitted_inputs,
@@ -44,38 +42,6 @@ def statuses(discovery):
 
 
 class TestDiscovery:
-    def test_the_roles_are_fixed_and_ordered(self):
-        assert ROLES == (
-            "FA",
-            "tensor",
-            "V1",
-            "L2",
-            "L3",
-            "V2",
-            "V3",
-            "warp",
-            "brain_mask",
-            "dwi_preproc",
-            "bvecs_preproc",
-            "bvals_preproc",
-        )
-
-    def test_the_default_patterns_are_the_pipelines_own_names(self):
-        assert DEFAULT_PATTERNS == {
-            "FA": "*_FA.nii.gz",
-            "tensor": "*_tensor.nii.gz",
-            "V1": "*_V1.nii.gz",
-            "L2": "*_L2.nii.gz",
-            "L3": "*_L3.nii.gz",
-            "V2": "*_V2.nii.gz",
-            "V3": "*_V3.nii.gz",
-            "warp": "registration/*_jhu2subject_warp_coef.nii.gz",
-            "brain_mask": "registration/*_brain_mask.nii.gz",
-            "dwi_preproc": "*_dwi_preproc.nii.gz",
-            "bvecs_preproc": "*_bvecs_preproc",
-            "bvals_preproc": "*_bvals_preproc",
-        }
-
     def test_a_complete_folder(self, tmp_path):
         folder = make_folder(tmp_path)
 

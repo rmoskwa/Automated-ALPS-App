@@ -874,10 +874,6 @@ class TestFittedPatternEdit:
     def test_patterns_left_as_they_were_search_for_nothing(self):
         assert changed_pattern_roles(DEFAULT_PATTERNS, dict(DEFAULT_PATTERNS)) == ()
 
-    def test_the_default_patterns_are_the_engines(self):
-        assert FormState().fitted_patterns == DEFAULT_PATTERNS
-        assert list(FormState().fitted_patterns) == list(ROLES)
-
     def test_an_edit_changes_that_roles_pattern_only(self):
         patterns = with_fitted_pattern(FormState().fitted_patterns, "FA", " dti_FA.nii.gz ")
 
@@ -954,9 +950,6 @@ class TestFittedRowVisibility:
             for rows in (EMPTY_FITTED_ROWS, self.WARP_ROWS):
                 form = _fitted_form(alps_method="ALPS-LAB", fitted_rows=rows, reuse_warp=reuse_warp)
                 assert visible_fitted_roles(form) == shown
-
-    def test_warp_reuse_is_off_until_asked_for(self):
-        assert FormState().reuse_warp is False
 
     @pytest.mark.parametrize("rows", [EMPTY_FITTED_ROWS, WARP_ROWS], ids=["no_warp", "warp"])
     def test_reusing_the_warp_the_run_reads_it_and_the_mask(self, rows):

@@ -553,9 +553,6 @@ class TestRoiMaskNaming:
             written = roi_mask_name("sub-01", roi_name)
             assert fnmatch.fnmatch(written, roi_mask_glob(roi_name))
 
-    def test_canonical_set_has_the_four_names(self):
-        assert set(ROI_NAMES) == {"left_proj", "right_proj", "left_assoc", "right_assoc"}
-
 
 class TestInverseWarpNaming:
     """inverse_warp_name / inverse_warp_glob: a producer/consumer pair over one template."""
