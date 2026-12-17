@@ -14,6 +14,30 @@ The app can run in two ways:
 1. **GUI** for setting up and inspecting a study,
 2. **CLI** for headless batch processing on a cluster.
 
+> [!NOTE]
+> **If this app helped with your work, you are welcome to cite:**
+>
+> Moskwa R, Ludwig KA, Alexander AL, Block WF. Adaptive ROI Placement and Principal-Axis
+> Formulation Reduce DTI-ALPS Measurement Variability. *Magnetic Resonance in Medicine*. 2026.
+> [doi:10.1002/mrm.70706](https://doi.org/10.1002/mrm.70706)
+
+<details>
+<summary>BibTeX</summary>
+
+```bibtex
+@article{Moskwa_2026,
+  title     = {Adaptive {ROI} Placement and Principal-Axis Formulation Reduce {DTI-ALPS} Measurement Variability},
+  author    = {Moskwa, Robert and Ludwig, Kip A. and Alexander, Andrew L. and Block, Walter F.},
+  journal   = {Magnetic Resonance in Medicine},
+  publisher = {Wiley},
+  year      = {2026},
+  doi       = {10.1002/mrm.70706},
+  url       = {https://doi.org/10.1002/mrm.70706}
+}
+```
+
+</details>
+
 ## Quick start
 
 ```bash
