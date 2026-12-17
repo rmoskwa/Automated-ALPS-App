@@ -82,7 +82,7 @@ from dti_alps.processing.fitted_maps import (
 )
 from dti_alps.processing.state import BatchConfig, BatchState, OutputConfig, PipelineState
 from dti_alps.processing.validators import is_readout_valid, validate_runnable
-from tests.test_fitted_maps import DWI_NAMES, LAB_SUFFIXES, PAS_SUFFIXES, make_folder, save_map
+from tests.fitted_folders import DWI_NAMES, LAB_SUFFIXES, PAS_SUFFIXES, make_folder, save_map
 
 
 def _valid_subject(subject_id: str = "sub-01") -> SubjectFiles:

@@ -23,9 +23,8 @@ from dti_alps.cli.main import (
 )
 from dti_alps.processing import pipeline
 from dti_alps.processing.config_io import write_protocol
-from dti_alps.processing.registration.fsl import FSLRegistration
 from dti_alps.processing.state import BatchConfig
-from tests.test_roi_only_run import (
+from tests.fitted_runs import (
     FSL_ORDER,
     GRID,
     SUBJECT,
@@ -62,14 +61,9 @@ def _stages_line(out):
 
 
 @pytest.fixture
-def toolchain(monkeypatch, tmp_path):
+def toolchain(monkeypatch, registration_ready):
     """Preflight passes, and every external command goes to a recording fake."""
     monkeypatch.setattr(run_verb, "preflight", lambda *facts: [])
-    monkeypatch.setattr(FSLRegistration, "_get_fsl_bin_dir", lambda self: tmp_path / "fslbin")
-    monkeypatch.setattr(FSLRegistration, "check_available", lambda self: (True, []))
-    monkeypatch.setattr(
-        FSLRegistration, "get_template_path", lambda self: tmp_path / "JHU-ICBM-FA-1mm.nii.gz"
-    )
     monkeypatch.setattr(pipeline, "SubprocessToolRunner", RegisteringToolRunner)
 
 
