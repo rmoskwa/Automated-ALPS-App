@@ -53,7 +53,7 @@ build = [
 dti-alps = "dti_alps.__main__:main"
 
 [project.urls]
-Repository = "https://github.com/rmoskwa/auto-DTI-ALPS"
+Repository = "https://github.com/rmoskwa/Automated-ALPS-App"
 
 [build-system]
 requires = ["setuptools>=61.0", "wheel"]
