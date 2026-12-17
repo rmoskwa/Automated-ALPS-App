@@ -227,7 +227,8 @@ dti-alps report /path       # Generate quality reports
 dti-alps reanalyze /path --sphere 3  # Reanalyze with different ROI shapes
 ```
 
-`dti-alps VERB --help` lists the flags for any one verb.
+`dti-alps VERB --help` lists the flags for any one verb, and the
+[CLI reference](docs/cli.md) lists every flag of every verb on one page.
 
 ### Headless processing
 
