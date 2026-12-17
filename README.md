@@ -1,8 +1,5 @@
 # Automated ALPS App
-
-
-https://github.com/user-attachments/assets/f9a988d6-fd12-4f16-9576-20556f2b9134
-
+<img width="1280" height="866" alt="alps_app" src="https://github.com/user-attachments/assets/6ad0cfd5-527a-41f3-9d3e-42dc9b73c0ed" />
 
 Automated DTI-ALPS (Diffusion Tensor Imaging Along the Perivascular Space) analysis tool. Uses template-based registration to place ROIs in projection and association fiber regions, then calculates the DTI-ALPS index from diffusion tensor imaging data.
 
