@@ -1237,7 +1237,13 @@ class DTIALPSApplication(QMainWindow):
 
         layout.addWidget(out_group)
 
-        self._register_page("data", page)
+        # The whole page scrolls when the window is short: the fitted role grid
+        # keeps its full height rather than scrolling inside the page.
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setWidget(page)
+        self._register_page("data", scroll)
 
     def _build_fitted_group(self) -> QGroupBox:
         """The fitted start point's input: a folder field, then one row per role."""
@@ -1254,8 +1260,13 @@ class DTIALPSApplication(QMainWindow):
         self.fitted_folders_tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.fitted_folders_tree.setColumnWidth(0, 150)
         self.fitted_folders_tree.setColumnWidth(1, 500)
-        self.fitted_folders_tree.setMinimumHeight(70)
-        self.fitted_folders_tree.setMaximumHeight(140)
+        # About five rows: enough to see a batch's shape, leaving the page to the
+        # role grid below.
+        tree = self.fitted_folders_tree
+        row_height = tree.fontMetrics().height() + 6
+        tree.setFixedHeight(
+            tree.header().sizeHint().height() + 5 * row_height + 2 * tree.frameWidth()
+        )
         self.fitted_folders_tree.currentItemChanged.connect(self._on_fitted_folder_selected)
         box.addWidget(self.fitted_folders_tree)
 
@@ -1342,7 +1353,7 @@ class DTIALPSApplication(QMainWindow):
         # One grid for every row, so the columns line up. Every role's row is
         # built once and keeps its place; ``_refresh_fitted_panel`` hides only
         # the maps the ALPS method does not read, and greys out the rest of
-        # what the run does not read. The grid scrolls when the window is short.
+        # what the run does not read. The page scrolls when the window is short.
         rows = QWidget()
         grid = QGridLayout(rows)
         grid.setContentsMargins(0, 0, 6, 0)
@@ -1392,15 +1403,9 @@ class DTIALPSApplication(QMainWindow):
         rule.setFrameShadow(QFrame.Sunken)
         grid.addWidget(rule, 0, _FITTED_COL_RULE, grid_row, 1, Qt.AlignHCenter)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.NoFrame)
-        # The group's own background shows through: the table is part of the
-        # group, not a panel inside it.
-        scroll.setWidget(rows)
-        scroll.viewport().setAutoFillBackground(False)
-        rows.setAutoFillBackground(False)
-        box.addWidget(scroll, stretch=1)
+        # Full height, no scroll area of its own: the page scrolls instead, so the
+        # grid is never squeezed to a few rows (PRD 0032).
+        box.addWidget(rows, stretch=1)
         return group
 
     def _build_fitted_row(self, grid: QGridLayout, grid_row: int, role: str) -> None:
