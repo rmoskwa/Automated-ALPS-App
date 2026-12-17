@@ -50,9 +50,9 @@ role grid its full height, and staging moved to Output Setup.
 
 3. **Empty state inside the table.** The instruction paragraph above the subject table is
    removed. An empty table draws centred grey text in its viewport, gone at the first row:
-   *"No subjects yet. Use Add Folder… to add a folder of DWI data: each run needs a .nii.gz
+   *"No subjects yet. Use Add Folder to add a folder of diffusion data: each run needs a .nii.gz
    image with matching .bvec and .bval files."* Text only — no second Add button.
-4. **Button row:** `[Add Folder…] [Remove Selected] [Set Reverse PE Image…]  gap  [Clear All]
+4. **Button row:** `[Add Folder] [Remove Selected] [Set Reverse PE Image]  gap  [Clear All]
    … ID depth [n]`. Remove is enabled only with a selection; Set Reverse PE with a selection
    or when the list holds a single subject, which it then applies to (the existing lone-subject
    fallback); Clear All only with at least one row. A row's right-click menu offers Remove and Set Reverse PE
@@ -80,7 +80,7 @@ role grid its full height, and staging moved to Output Setup.
 ### Data Input — fitted start point
 
 8. **The paragraph is split by job.** The folder table's empty state reads *"No folders yet.
-   Use Add Folder… to add a subject's folder of DTI-fitting output, or a folder holding
+   Use Add Folder to add a subject's folder of DTI-fitting output, or a folder holding
    several."* One line stays above the role grid: *"Each file is matched by its name pattern;
    edit a pattern when your files are named differently."* The single-subject hand-pick note
    becomes the tooltip of the "File the run reads" header. "Every file is only read; results
@@ -110,6 +110,9 @@ role grid its full height, and staging moved to Output Setup.
     starts and which stages run. The protocol and CLI token stays `start_from: raw|fitted`:
     it names the input, which is still accurate, and a rename would break protocol files for
     no gain.
+13. **No trailing ellipsis on button and menu labels** ("Add Folder", not "Add Folder..."),
+    app-wide. An ellipsis on in-progress text ("Starting…", "Cancelling…") stays: there it
+    means the work is still going.
 
 ## Testing Decisions
 
