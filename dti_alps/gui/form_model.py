@@ -653,7 +653,7 @@ ROLE_LABELS: dict[str, str] = {
     "V3": "V3 map",
     WARP: "Registration warp",
     BRAIN_MASK: "Brain mask",
-    "dwi_preproc": "Preprocessed DWI",
+    "dwi_preproc": "Preprocessed diffusion data",
     "bvecs_preproc": "Preprocessed bvecs",
     "bvals_preproc": "Preprocessed bvals",
 }

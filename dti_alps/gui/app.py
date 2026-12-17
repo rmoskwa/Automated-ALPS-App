@@ -263,7 +263,8 @@ _FITTED_SECTIONS = (
     ),
     (
         "Registration",
-        "Registration runs from the preprocessed DWI, bvecs and bvals, unless the warp is reused.",
+        "Registration runs from the preprocessed diffusion data, bvecs and bvals, unless the warp "
+        "is reused.",
         tuple(role for role in ROLES if role not in _FITTED_MAP_ROLES),
     ),
 )
@@ -422,6 +423,9 @@ class _SegmentedChoice(QWidget):
 
     def setCurrentText(self, text: str) -> None:  # noqa: N802 - mirrors QComboBox
         self._buttons[text].setChecked(True)
+
+    def setOptionToolTip(self, option: str, tip: str) -> None:  # noqa: N802 - Qt naming
+        self._buttons[option].setToolTip(tip)
 
 
 @dataclass(frozen=True)
@@ -1050,8 +1054,10 @@ class DTIALPSApplication(QMainWindow):
 
         # --- Start point (PRD 0028) --------------------------------------- #
         start_row = QHBoxLayout()
-        start_row.addWidget(QLabel("Start from:"))
+        start_row.addWidget(QLabel("Run:"))
         self.start_from_choice = _SegmentedChoice(list(config.START_FROM_LABELS))
+        for label, start_from in config.START_FROM_LABELS.items():
+            self.start_from_choice.setOptionToolTip(label, config.START_FROM_TOOLTIPS[start_from])
         self.start_from_choice.setCurrentText(_START_FROM_DEFAULT_LABEL)
         self.start_from_choice.currentTextChanged.connect(self._on_start_from_change)
         start_row.addWidget(self.start_from_choice, stretch=1)
@@ -1065,7 +1071,7 @@ class DTIALPSApplication(QMainWindow):
         folders_layout = QVBoxLayout(folders_group)
 
         self.subjects_tree = _HintedTree(
-            "No subjects yet. Use Add Folder\u2026 to add a folder of DWI data: each run "
+            "No subjects yet. Use Add Folder\u2026 to add a folder of diffusion data: each run "
             "needs a .nii.gz image with matching .bvec and .bval files."
         )
         self.subjects_tree.setColumnCount(4)
@@ -1288,7 +1294,7 @@ class DTIALPSApplication(QMainWindow):
         self.reuse_warp_check.setToolTip(
             "On: the warp (and the brain mask, when there is one) is read from the fitted "
             "inputs and registration is skipped.\n"
-            "Off: registration runs from the preprocessed DWI, bvecs and bvals."
+            "Off: registration runs from the preprocessed diffusion data, bvecs and bvals."
         )
         # Which roles the run reads changes, so every folder is checked again.
         self.reuse_warp_check.toggled.connect(lambda: self._recheck_fitted_folders(roles=()))
@@ -1704,7 +1710,9 @@ class DTIALPSApplication(QMainWindow):
         """Add a folder and discover all DWI runs within it."""
         user_config = get_user_config()
         initial_dir = user_config.get_initial_dir(UserConfig.KEY_SUBJECT_FOLDER)
-        folder = QFileDialog.getExistingDirectory(self, "Select Folder with DWI Data", initial_dir)
+        folder = QFileDialog.getExistingDirectory(
+            self, "Select Folder with Diffusion Data", initial_dir
+        )
         if folder:
             user_config.set_from_path(UserConfig.KEY_SUBJECT_FOLDER, folder)
             self._discover_and_add_folder(folder)
@@ -1725,7 +1733,7 @@ class DTIALPSApplication(QMainWindow):
                 QMessageBox.information(
                     self,
                     "No Data Found",
-                    f"No DWI files with matching bvec/bval files found in:\n{folder_path}\n\n"
+                    f"No diffusion data with matching bvec/bval files found in:\n{folder_path}\n\n"
                     "Also checked immediate subdirectories.",
                 )
                 return 0
@@ -1744,7 +1752,7 @@ class DTIALPSApplication(QMainWindow):
             added = len(new_runs)
             if added > 0:
                 now_multiple = len(self.subject_files_list) > 1
-                self._log(f"Added {added} DWI run(s) from {folder_path}")
+                self._log(f"Added {added} diffusion run(s) from {folder_path}")
                 self._reassign_subject_ids()
                 self._update_run_button_state()
 
@@ -2177,7 +2185,7 @@ class DTIALPSApplication(QMainWindow):
         layout.addWidget(
             QLabel(
                 "Configure optional CLI arguments for dwi2tensor (DTI fitting).\n"
-                "The diffusion tensor will be computed from the preprocessed DWI data."
+                "The diffusion tensor will be computed from the preprocessed diffusion data."
             )
         )
 
@@ -2239,19 +2247,24 @@ class DTIALPSApplication(QMainWindow):
         dwi2mask_layout = QVBoxLayout(dwi2mask_group)
         dwi2mask_info = QLabel(
             "Brain extraction is performed automatically using MRtrix3's dwi2mask.\n"
-            "This method extracts a brain mask directly from the preprocessed DWI data,\n"
+            "This method extracts a brain mask directly from the preprocessed diffusion data,\n"
             "which is more reliable for diffusion images than traditional T1-based methods.\n\n"
             "The brain mask is then applied to the FA map before registration."
         )
         dwi2mask_layout.addWidget(dwi2mask_info)
         details = QGridLayout()
         details.addWidget(_bold(QLabel("Input:")), 0, 0, Qt.AlignLeft)
-        details.addWidget(QLabel("Preprocessed DWI with bvecs/bvals"), 0, 1, Qt.AlignLeft)
+        details.addWidget(
+            QLabel("Preprocessed diffusion data with bvecs/bvals"), 0, 1, Qt.AlignLeft
+        )
         details.addWidget(_bold(QLabel("Output:")), 1, 0, Qt.AlignLeft)
         details.addWidget(QLabel("Binary brain mask applied to FA"), 1, 1, Qt.AlignLeft)
         details.addWidget(_bold(QLabel("Validation:")), 2, 0, Qt.AlignLeft)
         details.addWidget(
-            QLabel("Pipeline fails if no b0 volumes found in DWI data"), 2, 1, Qt.AlignLeft
+            QLabel("Pipeline fails if no b0 volumes found in the diffusion data"),
+            2,
+            1,
+            Qt.AlignLeft,
         )
         details.setColumnStretch(1, 1)
         dwi2mask_layout.addLayout(details)
@@ -2655,7 +2668,7 @@ class DTIALPSApplication(QMainWindow):
 
     def _create_output_setup_page(self):
         page, content = self._scroll_page(
-            "Choose whether to stage inputs on local disk (raw DWI only) and which "
+            "Choose whether to stage inputs on local disk (full pipeline only) and which "
             "output files to keep.\n"
             "By default, all intermediate and final outputs are saved.\n"
             "Uncheck files you don't need to save disk space."
@@ -2668,14 +2681,18 @@ class DTIALPSApplication(QMainWindow):
                 [
                     (
                         "denoised_dwi",
-                        "Denoised DWI",
-                        "DWI after thermal noise removal (dwidenoise)",
+                        "Denoised diffusion data",
+                        "Diffusion data after thermal noise removal (dwidenoise)",
                     ),
-                    ("degibbs_dwi", "Degibbs DWI", "DWI after Gibbs ringing removal (mrdegibbs)"),
+                    (
+                        "degibbs_dwi",
+                        "Degibbs diffusion data",
+                        "Diffusion data after Gibbs ringing removal (mrdegibbs)",
+                    ),
                     (
                         "preprocessed_dwi",
-                        "Preprocessed DWI",
-                        "Final preprocessed DWI (dwifslpreproc)",
+                        "Preprocessed diffusion data",
+                        "Final preprocessed diffusion data (dwifslpreproc)",
                     ),
                     (
                         "preprocessed_bvecs",
@@ -2699,7 +2716,11 @@ class DTIALPSApplication(QMainWindow):
             (
                 "Registration Outputs",
                 [
-                    ("b0_image", "Averaged B0 Image", "Mean b0 image extracted from DWI"),
+                    (
+                        "b0_image",
+                        "Averaged B0 Image",
+                        "Mean b0 image extracted from the diffusion data",
+                    ),
                     ("brain_mask", "Brain Mask", "Brain mask from dwi2mask"),
                     ("fa_brain", "Skull-stripped FA", "FA image after brain mask application"),
                     ("affine_matrix", "Affine Matrix", "FLIRT linear transformation matrix"),
