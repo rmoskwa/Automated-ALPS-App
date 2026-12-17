@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QBrush, QColor, QPainter, QPalette
+from PySide6.QtGui import QAction, QBrush, QColor, QPainter, QPaintEvent, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -364,11 +364,11 @@ class _HintedTree(QTreeWidget):
     showing bare column headers (PRD 0032).
     """
 
-    def __init__(self, empty_text: str, parent: QWidget | None = None):
+    def __init__(self, empty_text: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._empty_text = empty_text
 
-    def paintEvent(self, event) -> None:  # noqa: N802 - Qt override
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt override
         super().paintEvent(event)
         if self.topLevelItemCount():
             return
@@ -766,6 +766,7 @@ class DTIALPSApplication(QMainWindow):
         # Every change to either list ends here, so the list buttons follow it.
         self._update_subject_list_buttons()
         self._update_fitted_list_buttons()
+        self._update_subject_id_hint()
         # The copyable command mirrors the same paths, so it refreshes on the
         # same signal the Run button does rather than needing its own wiring.
         self._refresh_equivalent_command()
@@ -1789,6 +1790,9 @@ class DTIALPSApplication(QMainWindow):
         self.set_rpe_btn.setEnabled(rpe)
         self.set_rpe_action.setEnabled(rpe)
         self.clear_subjects_btn.setEnabled(rows > 0)
+
+    def _update_subject_id_hint(self) -> None:
+        """Say what the ID depth names, with the first listed subject as example."""
         self.subject_id_hint.setText(
             _subject_id_hint(
                 self.id_depth_spin.value(),
