@@ -105,6 +105,8 @@ class TestHelp:
         out = capsys.readouterr().out
         assert "--sphere" in out
         assert "--roi-method" in out
+        for run_only in ("--subjects", "--output", "--fitted", "--resume"):
+            assert run_only not in out
 
 
 class TestValidators:
