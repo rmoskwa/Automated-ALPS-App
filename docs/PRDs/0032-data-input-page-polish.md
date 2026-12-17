@@ -4,8 +4,9 @@ Status: Accepted · Date: 2026-12-16 · Grilled: 2026-12-16 · Source: A design 
 Data Input page in both start points: it works, but its hierarchy is noisy and the empty,
 first-launch state gives no direction.
 
-This PRD also serves as the record of the decisions below. It changes the GUI adapter only:
-no engine, protocol, CLI or `form_model` behaviour changes.
+This PRD also serves as the record of the decisions below. It changes the GUI adapter's
+behaviour only: no engine, protocol, CLI or `form_model` behaviour changes. Decision 12 also
+rewords user-facing text in the CLI help and the glossary.
 
 ---
 
@@ -98,6 +99,18 @@ role grid its full height, and staging moved to Output Setup.
     it is hidden on the fitted start point. Staging is a rarely touched run-placement setting;
     the output directory, which readiness asks for, stays on Data Input.
 
+### Vocabulary
+
+12. **Diffusion, not DWI.** Every user-facing string — GUI text, CLI help, the glossary —
+    says **diffusion data** (and **diffusion run** for one discovered acquisition) where it
+    said DWI: users bring DTI and other diffusion acquisitions, and "DWI" reads to many as a
+    three-direction scheme. MRtrix3 tool names (`dwifslpreproc`, `dwi2mask`, …), file names,
+    code identifiers and comments are unchanged. The start-point row becomes
+    `Run: [Full pipeline] [ROI only (fitted maps)]`, each option's tooltip saying where it
+    starts and which stages run. The protocol and CLI token stays `start_from: raw|fitted`:
+    it names the input, which is still accurate, and a rename would break protocol files for
+    no gain.
+
 ## Testing Decisions
 
 The changes are widget arrangement and enable-state wiring in the adapter; `form_model` is
@@ -116,6 +129,9 @@ the Qt-guard test.
 - **Flattening the box on Data Input only** — a special case in page switching that makes one
   page look unlike the others.
 - **A second, large Add Folder button inside the empty table** — two buttons for one action.
+- **Keeping "Start from:" with input names** (`[Raw diffusion data] [Fitted maps (ROI-only)]`)
+  — the user is choosing how much of the pipeline runs, so the choice is named by that.
+- **Renaming the `raw` protocol token** — it names the input, which is still accurate.
 - **Keeping readout time as a text field with a unit label** — the spinbox rules out invalid
   input at no cost to the model, which still receives text.
 - **Collapsing staging behind a disclosure on Data Input** — it would still crowd the page

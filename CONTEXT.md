@@ -42,8 +42,15 @@ The engine has two, and neither is a client of the other.
   more than one tool: DTI fitting runs dwi2tensor and tensor2metric. Stages are named,
   never numbered, because which stages run depends on the protocol.
   _Avoid_: "stage N"; calling an input form or a results view a stage.
+- **Diffusion data** — the acquired diffusion-weighted images with their gradients
+  (bvecs, bvals), whatever the scheme: DTI or any other diffusion acquisition. One
+  acquisition found by discovery is a **diffusion run**.
+  _Avoid_: DWI (read by many as a three-direction acquisition); "raw DWI".
+- **Full pipeline** — a run that starts from raw **diffusion data** and runs every
+  stage, preprocessing included. The counterpart of an **ROI-only run**; the GUI's
+  "Run:" choice offers the two. The protocol's `start_from: raw` names it by its input.
 - **ROI-only run** — a run that starts from **fitted inputs** instead of raw
-  DWI, for a user who preprocessed and fitted elsewhere and wants only the automated
+  diffusion data, for a user who preprocessed and fitted elsewhere and wants only the automated
   placement. Its stages are registration (skipped when the fitted inputs include a
   warp), ROI placement and ALPS calculation; denoising, Gibbs ringing removal,
   preprocessing and DTI fitting never run. It is still a run: same batch route, same
@@ -55,7 +62,7 @@ The engine has two, and neither is a client of the other.
 - **Fitted inputs** — the input of an ROI-only run: one file per role, each its own
   path, wherever it lives. The roles are the maps (`FA`, `tensor` in the declared
   **tensor order**, `V1`, and `L2/L3/V2/V3` for ALPS-PAS), plus either a registration warp (with
-  an optional brain mask) or the preprocessed DWI and gradients needed to make one.
+  an optional brain mask) or the preprocessed diffusion data and gradients needed to make one.
   Every file is read-only input: the maps are copied into the run's output directory
   under the pipeline's own names, and no source directory is ever written to. The
   paths are run placement, not protocol.
@@ -80,7 +87,7 @@ The engine has two, and neither is a client of the other.
   tensor is rewritten into MRtrix order as it is imported, so the results folder holds
   one order whatever the source. The tensor-order check then refuses a tensor whose
   declared order is wrong. Part of the protocol (`tensor_order`), since it says what
-  the data is; a run from raw DWI ignores it. The CLI sets it with
+  the data is; a full-pipeline run ignores it. The CLI sets it with
   `--tensor-order mrtrix|fsl`, which wins over the protocol file's.
 - **Warp reuse** — the one choice, for the whole run, of whether each subject's
   registration warp is read from its fitted inputs (registration skipped, and a
@@ -111,7 +118,7 @@ The two unlike halves of a batch configuration. The distinction is what makes an
 analysis shareable, and it is load-bearing wherever configuration is written to disk.
 
 - **Protocol** — the portable description of *what the analysis is*: where the run
-  starts (raw DWI or fitted maps), which stages run,
+  starts (raw diffusion data or fitted maps), which stages run,
   the acquisition parameters, every per-stage tool option, the ROI shapes and ALPS
   method, the adaptive search envelope, which outputs are kept. Contains nothing
   machine-specific, so it can be published beside a methods section or handed to a
@@ -201,7 +208,7 @@ The artifact the engine writes and the viewer/reports read. Owned by
     no subject's output folder linked into another subject's inputs.
     `run_roles(alps_method, reuses_warp)` is the one home of which roles a
     run reads (PRD 0030 decision 3): the maps, then the warp and brain mask when
-    the warp is reused, or the preprocessed DWI and gradients when it is not. A
+    the warp is reused, or the preprocessed diffusion data and gradients when it is not. A
     front end settles **warp reuse** before it builds the mapping, so in the
     mapping a `warp` path means the warp is reused. The output directory may not
     be, be inside, or be the parent of any directory holding a fitted input, and
@@ -351,7 +358,7 @@ The typed protocol a background worker sends to a front end. Produced in `proces
     registration row, so toggling warp reuse never adds or removes a row.
     A row shown but not read is drawn greyed out (`NOT_READ`), its path kept but
     never read: the warp and brain mask with warp reuse off, the preprocessed
-    DWI and gradients with it on.
+    diffusion data and gradients with it on.
     `FormState.fitted_folders` is the **fitted folder list**: one **FittedFolder**
     per listed fitted-maps folder (its path and the engine's discovery and
     inspection of it, which the adapter passes in and renews on an Add, Re-check,
@@ -385,7 +392,7 @@ The typed protocol a background worker sends to a front end. Produced in `proces
     (`folder_selected_after_remove`). Conditions of stages that will not run (readout,
     reverse PE, synB0 folder) never block. `fitted_row_views`, `hidden_pages` and
     `preflight_query` are the other decisions the adapter delegates. The selector
-    is never persisted: the app opens on raw DWI every launch.
+    is never persisted: the app opens on the full pipeline every launch.
     `FormState.fitted_patterns` is each role's name pattern, changed only through
     `with_fitted_pattern` (a blanked one goes back to its default). A pattern edit
     is `merge_discovery` narrowed to `changed_pattern_roles` (`roles=`), so every other row
@@ -494,7 +501,7 @@ produces. Three kinds, cheapest first; each answers a different question.
   It answers "did the placement or the numbers change?". The recorded values are the
   **golden**; a golden changes only deliberately, never as a side effect.
   _Avoid_: snapshot (that is the command snapshot); baseline.
-- **Smoke run** — a run from raw DWI with the real tools on deliberately small data,
+- **Smoke run** — a full-pipeline run with the real tools on deliberately small data,
   checked for sane outputs rather than for particular values. It answers "do the
   stages still run end to end?". Its numbers carry no scientific meaning, and it may
   trade accuracy for speed in ways a real run never would.
