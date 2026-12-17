@@ -137,7 +137,7 @@ Examples:
       An ROI-only run over maps named or kept another way: search the folder
       for the FA map under another name, and read the warp from elsewhere.
 
-  %(prog)s --fitted /data/fsl/sub-01 --output /data/out --tensor-order fsl \
+  %(prog)s --fitted /data/fsl/sub-01 --output /data/out --tensor-order fsl \\
       --fitted-pattern tensor='dti_tensor.nii.gz'
       An ROI-only run over FSL dtifit output: the tensor is in FSL component
       order, and is rewritten into MRtrix order as it is imported.

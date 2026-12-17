@@ -40,7 +40,19 @@ EXIT_INTERRUPTED = 130
 EPILOG = """
 Per-verb help:
   %(prog)s VERB --help    the flags for one verb, e.g. `%(prog)s run -h`
+  %(prog)s --help-all     every flag of every verb, as one Markdown page
 """
+
+
+class _HelpAllAction(argparse.Action):
+    """Print the whole CLI reference and exit, the way ``--help`` does for one parser."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        # Imported here because the reference module builds this parser.
+        from .reference import render
+
+        sys.stdout.write(render())
+        parser.exit(EXIT_OK)
 
 
 def _launch_gui(args: argparse.Namespace) -> int:
@@ -61,6 +73,12 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=EPILOG,
+    )
+    parser.add_argument(
+        "--help-all",
+        action=_HelpAllAction,
+        nargs=0,
+        help="Show every flag of every verb as one Markdown page and exit",
     )
 
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
