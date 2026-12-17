@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtGui import QBrush, QColor, QPainter, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -353,6 +353,29 @@ _ROI_METHOD_HINTS = {
     "Adaptive": "Searches around the template positions for the best-scoring ROI pair.",
     "Both": "Runs Standard, then Adaptive, and reports both.",
 }
+
+
+class _HintedTree(QTreeWidget):
+    """
+    A list that says what to do while it is empty.
+
+    Draws ``empty_text`` centred in the viewport, in the placeholder colour, until
+    the first row arrives -- the empty state points at the next action instead of
+    showing bare column headers (PRD 0032).
+    """
+
+    def __init__(self, empty_text: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._empty_text = empty_text
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().paintEvent(event)
+        if self.topLevelItemCount():
+            return
+        painter = QPainter(self.viewport())
+        painter.setPen(self.palette().color(QPalette.PlaceholderText))
+        rect = self.viewport().rect().adjusted(24, 0, -24, 0)
+        painter.drawText(rect, Qt.AlignCenter | Qt.TextWordWrap, self._empty_text)
 
 
 class _SegmentedChoice(QWidget):
@@ -1032,14 +1055,10 @@ class DTIALPSApplication(QMainWindow):
         folders_group = QGroupBox("Subject Folders")
         folders_layout = QVBoxLayout(folders_group)
 
-        instructions = QLabel(
-            "Add folders containing DWI data. Each folder should have a .nii.gz "
-            "image with matching .bvec and .bval files."
+        self.subjects_tree = _HintedTree(
+            "No subjects yet. Use Add Folder\u2026 to add a folder of DWI data: each run "
+            "needs a .nii.gz image with matching .bvec and .bval files."
         )
-        instructions.setWordWrap(True)
-        folders_layout.addWidget(instructions)
-
-        self.subjects_tree = QTreeWidget()
         self.subjects_tree.setColumnCount(4)
         self.subjects_tree.setHeaderLabels(
             ["Subject ID", "Folder Path", "Files Found", "Reverse PE Image"]
@@ -1200,17 +1219,10 @@ class DTIALPSApplication(QMainWindow):
         group = QGroupBox("Fitted Inputs")
         box = QVBoxLayout(group)
 
-        instructions = QLabel(
-            "Add each subject's folder of DTI-fitting output, or a folder holding several "
-            "of them. Each row below takes the file that matches its name pattern, in every "
-            "folder alike: edit a pattern when your files are named another way. With a "
-            "single subject, any file can also be picked by hand. Every file is only read; "
-            "results go to the output directory."
+        self.fitted_folders_tree = _HintedTree(
+            "No folders yet. Use Add Folder\u2026 to add a subject's folder of DTI-fitting "
+            "output, or a folder holding several."
         )
-        instructions.setWordWrap(True)
-        box.addWidget(instructions)
-
-        self.fitted_folders_tree = QTreeWidget()
         self.fitted_folders_tree.setColumnCount(3)
         self.fitted_folders_tree.setHeaderLabels(["Subject ID", "Folder", "Status"])
         self.fitted_folders_tree.setRootIsDecorated(False)
@@ -1290,6 +1302,12 @@ class DTIALPSApplication(QMainWindow):
         self.tensor_order_choice.setCurrentText(_TENSOR_ORDER_DEFAULT_LABEL)
 
         box.addWidget(_hline())
+        box.addWidget(
+            QLabel(
+                "Each file is matched by its name pattern; edit a pattern when your files "
+                "are named differently."
+            )
+        )
 
         # One grid for every row, so the columns line up. Every role's row is
         # built once and keeps its place; ``_refresh_fitted_panel`` hides only
@@ -1311,7 +1329,9 @@ class DTIALPSApplication(QMainWindow):
         reset.linkActivated.connect(lambda _: self._set_fitted_patterns(dict(DEFAULT_PATTERNS)))
         heading.addWidget(reset)
         grid.addLayout(heading, 0, _FITTED_COL_PATTERN)
-        grid.addWidget(_column_heading("File the run reads"), 0, _FITTED_COL_FILE)
+        file_heading = _column_heading("File the run reads")
+        file_heading.setToolTip("With a single subject, any file can also be picked by hand.")
+        grid.addWidget(file_heading, 0, _FITTED_COL_FILE)
         grid.addWidget(_column_heading("Status"), 0, _FITTED_COL_STATUS)
         grid.setRowMinimumHeight(0, 22)
 
